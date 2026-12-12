@@ -1,167 +1,184 @@
-#include "OsmTileSource.h"
+/*
+ *  OsmTileSource.h
+ *  RunParticles
+ *
+ *  Created by Doug Letterman on 6/30/14.
+ *  Copyright 2014 Doug Letterman. All rights reserved.
+ *
+ */
 
-#include <QtGlobal>
-#include <QtDebug>
+#ifndef OSMTILESOURCE_H
+#define OSMTILESOURCE_H
+
+#include <QObject>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QDateTime>
+#include <QImage>
+#include <QList>
+#include <QMap>
+#include <QString>
 
 #include "Singleton.h"
 
+#include <map>
+#include <memory>
+#include <set>
+#include <tuple>
+#include <unordered_map>
+#include <unordered_set>
 
-unsigned int OsmTileSource::OsmTile::_accessCount = 0;
+struct OsmIndex {
 
-OsmTileSource::OsmTile::OsmTile(OsmIndex idx, const QImage &image)
-: index(idx), _image(image), _lastAccess(++_accessCount)
-{
+    OsmIndex() : x(0), y(0), z(0) {}
 
+    OsmIndex(unsigned int x, unsigned int y, unsigned int z)
+        : x(x), y(y), z(z) {}
+
+    unsigned int x, y, z;
+
+    std::size_t hash() const {
+        return (std::size_t(z) << 44) | (std::size_t(x) << 22) | std::size_t(y);
+    }
+
+    bool operator==(const OsmIndex &other) const {
+        return x == other.x && y == other.y && z == other.z;
+    }
+
+    bool operator<(const OsmIndex &other) const {
+        return std::tie(z, x, y) < std::tie(other.z, other.x, other.y);
+    }
 };
 
-unsigned int
-OsmTileSource::OsmTile::age() const
+template<typename T>
+struct OsmHasher
 {
-    return _accessCount - _lastAccess;
-}
-
-const QImage&
-OsmTileSource::OsmTile::getImage()
-{
-    _lastAccess = ++_accessCount;
-    return _image;
-}
-
-OsmTileSource::OsmTileSource(QObject *parent)
-    : QObject(parent),
-      _tileCount(0)
-{
-
-}
-
-OsmTileSource::~OsmTileSource()
-{
-    
-}
-
-void
-OsmTileSource::getTile(const OsmIndex &index)
-{
-    if (_memoryTileCache.find(index) != _memoryTileCache.end()) {
-        emit tileReady(index);
-        return;
-    }
-    
-    _requestTile(index);
-}
-
-bool
-OsmTileSource::hasFinishedTile(const OsmIndex &index) const
-{
-    return _memoryTileCache.find(index) != _memoryTileCache.end();
-}
-
-const QImage&
-OsmTileSource::retrieveFinishedTile(const OsmIndex &index)
-{
-    return _memoryTileCache[index]->getImage();
-}
-
-void
-OsmTileSource::cancelTileRequest(const OsmIndex &index)
-{
-    OsmIndexSet::const_iterator i = _pendingRequests.find(index);
-    if (i == _pendingRequests.end())
-        return; // it's not a pending request
-    _pendingRequests.erase(i);
-    for (OsmReplyMap::Iterator i=_pendingReplies.begin();
-         i != _pendingReplies.end(); )
+    std::size_t operator()(const T& t) const
     {
-        if (i.value() == index) {
-            QNetworkReply *reply = i.key();
-            _pendingReplies.remove(reply);
-            reply->abort();
-            break;
-        } else {
-            ++i;
-        }
+        return t.hash();
     }
-    
-}
+};
 
-void
-OsmTileSource::onRequestFinished()
+typedef std::unordered_set<OsmIndex, OsmHasher<OsmIndex>> OsmIndexSet;
+
+struct TileProvider {
+    QString id;
+    QString name;
+    QString urlTemplate;
+    int minZoom = 0;
+    int maxZoom = 19;
+    int defaultColorMode = 1; // 0 = inverted dark greyscale, 1 = natural colour
+    QString attribution;
+    bool requiresApiKey = false;
+    bool isGoogleSessionApi = false;
+};
+
+class OsmTileSource : public QObject
 {
-    QObject * sender = QObject::sender();
-    QNetworkReply * reply = qobject_cast<QNetworkReply *>(sender);
-    
-    if (reply == 0)
-    {
-        qWarning("Failed to cast QNetworkReply");
-        return;
-    }
-    
-    reply->deleteLater();
-    
-    if (!_pendingReplies.contains(reply))
-        return; // likely a canceled request
-    
-    OsmIndex index = _pendingReplies.take(reply);
-    _pendingRequests.erase(index);
+    Q_OBJECT
 
-    //If there was a network error, ignore the reply
-    if (reply->error() != QNetworkReply::NoError)
-    {
-        qWarning() << "Network Error: " << reply->errorString();
-        return;
-    }
-    
-    QByteArray bytes = reply->readAll();
-    
-    QImage image;
-    if (!image.loadFromData(bytes, "PNG")) {
-        qWarning() << "Failed to decode OSM tile image";
-        return;
-    }
-    OsmTileRef tileRef = OsmTileRef(
-        new OsmTile(index, image.convertToFormat(QImage::Format_RGBA8888)));
-    _memoryTileCache.insert(
-        std::pair<OsmIndex, OsmTileRef>(index, tileRef));
-    _cleanCache();
-    emit tileReady(index);
-}
+    class OsmTile {
 
-void
-OsmTileSource::_requestTile(const OsmIndex index)
-{
-    if (_pendingRequests.find(index) != _pendingRequests.end())
-        return;
-    _pendingRequests.insert(index);
-    QString host = QString("http://b.tile.openstreetmap.org");
-    QString url = QString("/%1/%2/%3.png").arg(QString::number(index.z),
-                                               QString::number(index.x),
-                                               QString::number(index.y));
-    QNetworkRequest request = QNetworkRequest(QUrl(host + url));
-    request.setRawHeader("User-Agent", DEFAULT_USER_AGENT);
-    request.setAttribute(QNetworkRequest::CacheLoadControlAttribute,
-                 QNetworkRequest::PreferCache);
-    QNetworkAccessManager *network =
-        Singleton<QNetworkAccessManager>::Instance();
-    //qDebug() << "GET " << host << url;
-    QNetworkReply *reply = network->get(request);
-    _pendingReplies.insert(reply, index);
-    QObject::connect(reply,
-                     SIGNAL(finished()),
-                     this,
-                     SLOT(onRequestFinished()));
-}
+    public:
+        OsmTile() {}
+        OsmTile(OsmIndex idx, const QImage &image);
+        OsmIndex index;
+        unsigned int age() const;
+        const QImage& getImage();
+    protected:
+        static unsigned int _accessCount;
+        QImage _image;
+        unsigned int _lastAccess;
+    };
 
-void
-OsmTileSource::_cleanCache()
-{
-    if (_memoryTileCache.size() <= memCacheSize * 2)
-        return;
-    qDebug() << "Cleaning memory tile cache";
-    for (OsmTileMap::iterator i=_memoryTileCache.begin();
-         i != _memoryTileCache.end();) {
-        if (i->second->age() > memCacheSize)
-            i = _memoryTileCache.erase(i);
-        else
-            i++;
-    }
-}
+    const QByteArray DEFAULT_USER_AGENT =
+        "RunParticlesPlus/1.0 (+https://github.com/sindark/RunParticlesPlus)";
+
+    typedef std::shared_ptr<OsmTile> OsmTileRef;
+
+    typedef std::unordered_map<OsmIndex, OsmTileRef, OsmHasher<OsmIndex>>
+        OsmTileMap;
+
+    typedef std::map<time_t, OsmIndex> OsmTileTimeMap;
+
+    typedef QMap<QNetworkReply*, OsmIndex> OsmReplyMap;
+
+public:
+
+    enum {
+        /* ideal number of tiles in the memory cache
+           cleanup occurs when the tile count is double this number
+         */
+        memCacheSize = 256
+    };
+
+    static const QList<TileProvider>& builtInProviders();
+
+    static TileProvider providerById(const QString &id);
+
+    OsmTileSource(QObject *parent = nullptr);
+
+    ~OsmTileSource();
+
+    void setProvider(const QString &providerId,
+                     const QString &customUrl = QString(),
+                     const QString &apiKey = QString());
+
+    QString providerId() const { return _provider.id; }
+
+    const TileProvider& currentProvider() const { return _provider; }
+
+    void getTile(const OsmIndex &index);
+
+    void cancelTileRequest(const OsmIndex &index);
+
+    bool hasFinishedTile(const OsmIndex &index) const;
+
+    const QImage& retrieveFinishedTile(const OsmIndex &index);
+
+signals:
+
+    void tileReady(OsmIndex);
+
+public slots:
+
+    void onRequestFinished();
+
+    void onGoogleSessionFinished();
+
+protected:
+
+    void _requestTile(const OsmIndex index);
+
+    void _requestGoogleSession();
+
+    QString _buildTileUrl(const OsmIndex &index) const;
+
+    void _cleanCache();
+
+    OsmTileMap _memoryTileCache;
+
+    OsmIndexSet _pendingRequests;
+
+    OsmReplyMap _pendingReplies;
+
+    int _tileCount;
+
+    TileProvider _provider;
+
+    QString _customUrl;
+
+    QString _apiKey;
+
+    quint64 _generation;
+
+    QString _googleSessionToken;
+
+    qint64 _googleSessionExpiry;
+
+    bool _googleSessionInFlight;
+
+    QList<OsmIndex> _queuedGoogleTiles;
+};
+
+#endif
