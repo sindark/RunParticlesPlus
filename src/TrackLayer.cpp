@@ -166,7 +166,7 @@ TrackLayer::project(const Projection &projection)
 
     for (const TrackPoint &pt : _track->points) {
         MapPoint worldPt = projection.toProjection(pt.pos);
-        _bounds.expandToInclude(worldPt);
+        _bounds.include(worldPt);
         MapPoint relPt = worldPt - _positionOffset;
         if (glm::length(relPt - lastPt) < 4.)
             continue;
