@@ -28,7 +28,8 @@ TrackLayer::TrackLayer(Track *track) : Layer(),
     _trackWidth(3),
     _colourConfig(TrackColourConfig::load()),
     _rawMetricsComputed(false),
-    _pointDataDirty(false)
+    _pointDataDirty(false),
+    _whiteBg(QSettings().value("tiles/providerId", "osm_dark").toString() == "none_white")
 {
     if (_track && !_track->points.isEmpty()) {
         _startTime = QDateTime::fromSecsSinceEpoch(_track->points.first().time);
@@ -218,8 +219,7 @@ TrackLayer::draw(uint pass, const ViewCtx &viewCtx, const TimeCtx &timeCtx)
         f->glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 
         _shader->bind();
-        bool whiteBg = (QSettings().value("tiles/providerId", "osm_dark").toString() == "none_white");
-        ColorA selCol = whiteBg ? ColorA(0.1f, 0.1f, 0.1f, 1.f) : SelectedColor;
+        ColorA selCol = _whiteBg ? ColorA(0.1f, 0.1f, 0.1f, 1.f) : SelectedColor;
         ColorA col = selected ? selCol : _trackColor;
         float thickness = selected ? float(_trackWidth * 2) : float(_trackWidth);
         bool usePointColor = !selected &&
@@ -234,7 +234,7 @@ TrackLayer::draw(uint pass, const ViewCtx &viewCtx, const TimeCtx &timeCtx)
         _shader->setUniformValue("uColor",
                                  QVector4D(col.r, col.g, col.b, col.a));
         _shader->setUniformValue("uUsePointColor", usePointColor ? 1 : 0);
-        _shader->setUniformValue("uLineAlpha", whiteBg ? 0.88f : 0.50f);
+        _shader->setUniformValue("uLineAlpha", _whiteBg ? 0.88f : 0.50f);
         _shader->setUniformValue("THICKNESS", thickness);
         _shader->setUniformValue("MITER_LIMIT", 0.5f);
         _shader->setUniformValue("WIN_SCALE",
@@ -522,10 +522,9 @@ TrackLayer::_drawParticle(const ViewCtx &viewCtx, const TimeCtx &timeCtx)
     QMatrix4x4 mvp = viewCtx.getProjection();
     mvp.translate(float(w2c.x), float(w2c.y), 0.f);
 
-    bool whiteBg = (QSettings().value("tiles/providerId", "osm_dark").toString() == "none_white");
     bool selected = viewCtx.isSelected(id());
-    QVector4D pColor = whiteBg ? QVector4D(0.12f, 0.12f, 0.12f, 1.f)
-                               : QVector4D(1.f, 1.f, 1.f, 1.f);
+    QVector4D pColor = _whiteBg ? QVector4D(0.12f, 0.12f, 0.12f, 1.f)
+                                : QVector4D(1.f, 1.f, 1.f, 1.f);
     if (!selected && _colourConfig.mode == TrackColourMode::OneColourPerTrack)
         pColor = QVector4D(_trackColor.r, _trackColor.g, _trackColor.b, 1.f);
 
