@@ -101,7 +101,6 @@ struct TrackColourConfig {
         qs.setValue("tracks/breakOnTrackSegment", breakOnTrackSegment);
         qs.setValue("tracks/hideParticlesInGaps", hideParticlesInGaps);
     }
-    }
 };
 
 struct MetricPercentiles {
@@ -171,7 +170,6 @@ inline RawTrackMetrics computeRawMetrics(const Track *track,
         m.isGap[i] = segBreak || distGap;
     }
 
-    // Smoothed speed (km/h) over contiguous non-gap points
     for (int i = 0; i < n; ++i) {
         int left = i;
         int right = i;
@@ -203,7 +201,6 @@ inline RawTrackMetrics computeRawMetrics(const Track *track,
         }
     }
 
-    // Smoothed slope (%) over ~30m contiguous non-gap horizontal window
     for (int i = 0; i < n; ++i) {
         if (!pts[i].hasEle) {
             m.slopePct[i] = 0.0f;
