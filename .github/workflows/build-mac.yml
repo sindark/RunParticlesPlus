@@ -1,0 +1,40 @@
+name: Build macOS App
+
+on:
+  push:
+    branches: [ master ]
+  workflow_dispatch:
+
+jobs:
+  build-mac:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install Qt 6 and glm via Homebrew
+        run: |
+          brew install qt glm
+
+      - name: Configure and build with qmake
+        run: |
+          QT_PREFIX="$(brew --prefix qt)"
+          GLM_INCLUDE="$(brew --prefix glm)/include"
+          cd xcode
+          "$QT_PREFIX/bin/qmake" RunParticles.pro "GLM_DIR=$GLM_INCLUDE"
+          make -j"$(sysctl -n hw.ncpu)"
+
+      - name: Bundle Qt frameworks and ad-hoc sign
+        run: |
+          QT_PREFIX="$(brew --prefix qt)"
+          cd xcode
+          "$QT_PREFIX/bin/macdeployqt" RunParticles.app -always-overwrite
+          codesign --force --deep --sign - RunParticles.app
+          ditto -c -k --sequesterRsrc --keepParent RunParticles.app RunParticlesPlus-macOS.zip
+
+      - name: Upload macOS app artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: RunParticlesPlus-macOS
+          path: xcode/RunParticlesPlus-macOS.zip
