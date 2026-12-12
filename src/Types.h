@@ -83,16 +83,16 @@ struct PathPoint
 
 typedef QVector<PathPoint> Path;
 
+enum RequestStatus {
+    RequestStatusPending = 0,
+    RequestStatusReady,
+    RequestStatusError
+};
+
 struct DeferredRequest
 {
-    enum Status {
-        PENDING = 0,
-        READY,
-        ERROR
-    };
-
-    DeferredRequest() : status(PENDING) {}
-    virtual ~DeferredRequest() {}
+    DeferredRequest();
+    virtual ~DeferredRequest();
 
     std::atomic<int> status;
     QString error;
