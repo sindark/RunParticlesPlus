@@ -6,7 +6,9 @@
 #include <QEventLoop>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QScreen>
 #include <QInputDialog>
 #include <QLabel>
 #include <QMenu>
@@ -20,6 +22,38 @@
 #include "OsmLayer.h"
 #include "OsmTileSource.h"
 #include "RemoveLayersCommand.h"
+
+static void arrangeWindowsNonOverlapping(QWidget *glWidget,
+                                         QWidget *layerList,
+                                         QWidget *playback)
+{
+    QScreen *screen = QGuiApplication::primaryScreen();
+    if (!screen)
+        return;
+
+    QRect avail = screen->availableGeometry();
+    const int margin = 14;
+    const int hGap = 14;
+    const int titlePad = 34; // room for macOS window title bar
+    const int vGap = titlePad + 14;
+
+    int leftW = qBound(240, avail.width() / 5, 320);
+    int leftX = avail.left() + margin;
+    int topY = avail.top() + margin + titlePad;
+    int fullH = qMax(200, avail.height() - 2 * margin - titlePad);
+
+    int rightX = leftX + leftW + hGap;
+    int rightW = qMax(320, avail.right() - margin - rightX + 1);
+
+    int playH = qMax(playback->minimumSizeHint().height(),
+                     qBound(110, playback->sizeHint().height(), 170));
+    int playY = avail.bottom() - margin - playH + 1;
+    int mapH = qMax(220, playY - vGap - topY);
+
+    layerList->setGeometry(leftX, topY, leftW, fullH);
+    glWidget->setGeometry(rightX, topY, rightW, mapH);
+    playback->setGeometry(rightX, playY, rightW, playH);
+}
 
 MainWindow::MainWindow(QWidget * parent,
                        Qt::WindowFlags flags) :
@@ -188,6 +222,15 @@ MainWindow::MainWindow(QWidget * parent,
     connect(_layerListWindowAction, SIGNAL(triggered()),
             SLOT(slotShowLayerListWidget()));
     connect(_mapWindowAction, SIGNAL(triggered()), SLOT(slotShowMapWindow()));
+    _windowMenu->addSeparator();
+    QAction *arrangeWindowsAction = new QAction("Arrange Windows (Non-Overlapping)", this);
+    connect(arrangeWindowsAction, &QAction::triggered, this, [this]() {
+        _layerListWidget->show();
+        _playbackWidget->show();
+        _glWidget->show();
+        arrangeWindowsNonOverlapping(_glWidget, _layerListWidget, _playbackWidget);
+    });
+    _windowMenu->addAction(arrangeWindowsAction);
 
     /* Playback controls */
     _forwardAction = new QAction("Play", this);
@@ -274,10 +317,25 @@ MainWindow::MainWindow(QWidget * parent,
 
     slotTimeChanged(0);
     restoreSettings();
-    _glWidget->frameLonLatBox(_settings->getStartingViewArea());
     _layerListWidget->show();
     _playbackWidget->show();
     _glWidget->show();
+    QTimer::singleShot(0, this, [this]() {
+        QRect fMap = _glWidget->frameGeometry();
+        QRect fLayers = _layerListWidget->frameGeometry();
+        QRect fPlay = _playbackWidget->frameGeometry();
+        bool overlap = fMap.intersects(fLayers) ||
+                       fMap.intersects(fPlay) ||
+                       fLayers.intersects(fPlay);
+        bool firstLayout = !QSettings().value("window/nonOverlapV1", false).toBool();
+        if (overlap || firstLayout) {
+            arrangeWindowsNonOverlapping(_glWidget, _layerListWidget, _playbackWidget);
+            QSettings().setValue("window/nonOverlapV1", true);
+        }
+        QTimer::singleShot(50, this, [this]() {
+            _glWidget->frameLonLatBox(_settings->getStartingViewArea());
+        });
+    });
 
     _loadBaseMap();
 }
@@ -1030,7 +1088,7 @@ MainWindow::_updateLegendDialog()
 void
 MainWindow::slotCentreOnToronto()
 {
-    _glWidget->frameLonLatBox(LonLatBox(-79.485, 43.715, -79.295, 43.625));
+    _glWidget->frameLonLatBox(LonLatBox(-79.465, 43.712, -79.325, 43.628));
 }
 
 void
