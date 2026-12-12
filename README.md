@@ -1,6 +1,6 @@
 # RunParticlesPlus
 
-**RunParticlesPlus** is a macOS-friendly fork of Doug Letterman's [RunParticles](https://github.com/dal/RunParticles) that animates large collections of GPS tracks (`.gpx`, `.tcx`, and `.fit`) simultaneously over slippy map tiles.
+**RunParticlesPlus** is a macOS-friendly fork of Doug Letterman's [RunParticles](https://github.com/dal/RunParticles), created by **Milan Ilnyckyj** using **Gemini 4 Hydrogen**, that animates large collections of GPS tracks (`.gpx`, `.tcx`, and `.fit`) simultaneously over slippy map tiles.
 
 ---
 
@@ -62,4 +62,5 @@ RunParticlesPlus requires **Qt 6** (`widgets`, `opengl`, `openglwidgets`, `netwo
 ## Credits & Tile Terms
 
 * Original application by Doug Letterman ([`dal/RunParticles`](https://github.com/dal/RunParticles)).
+* **RunParticlesPlus** fork created by **Milan Ilnyckyj** using **Gemini 4 Hydrogen**.
 * Please respect the usage policies and attribution requirements of any basemap provider you enable (OpenStreetMap, Esri, OpenTopoMap, CARTO, or Google Maps Platform).
