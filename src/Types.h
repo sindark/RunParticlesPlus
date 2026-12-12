@@ -67,6 +67,8 @@ struct TrackPoint
 
 struct Track
 {
+    static const quint16 classVersion;
+
     Track() {}
 
     QString name;
