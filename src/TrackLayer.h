@@ -20,8 +20,9 @@ class TrackLayer : public Layer
 public:
 
     enum {
-        Pass_Track = PassLayer_Track,
-        Pass_Particles,
+        Pass_UnselectedPath = PassLayer_Track,
+        Pass_SelectedPath = PassLayer_Track + 1,
+        Pass_Particles = PassLayer_Track + 2,
         Pass_Count
     } TrackLayerPasses;
 
@@ -29,41 +30,41 @@ public:
 
     virtual ~TrackLayer();
 
-    QString name() const;
+    virtual QString name() const;
 
     void setName(const QString &name);
 
-    QString sport() const;
+    virtual QString sport() const;
 
     void setSport(const QString &sport);
 
-    QString sourceFilePath() const;
+    virtual QDateTime startTime() const;
 
-    QDateTime startTime() const;
+    virtual unsigned int duration() const;
 
-    QDateTime endTime() const;
+    virtual PassMap passes() const;
 
-    PassMap passes() const;
+    virtual void project(const Projection&);
 
-    bool isProjected() const;
+    virtual void draw(uint pass, const ViewCtx&, const TimeCtx&);
 
-    void project(const Projection&);
+    virtual BoundingBox getBoundingBox() const;
 
-    void draw(uint pass, const ViewCtx&, const TimeCtx&);
+    virtual MapPoint position() const;
 
-    BoundingBox getBoundingBox() const;
+    virtual bool ephemeral() const;
 
-    MapPoint position() const;
+    virtual bool userEditable() const;
 
-    QColor color() const;
+    virtual QString sourceFilePath() const;
+
+    const ColorA& getTrackColor() const;
 
     void setTrackColor(const ColorA &color);
 
-    ColorA getTrackColor() const;
+    unsigned int getTrackWidth() const;
 
-    void setTrackWidth(float width);
-
-    float getTrackWidth() const;
+    void setTrackWidth(unsigned int width);
 
     const Track* getTrack() const;
 
@@ -78,13 +79,11 @@ protected:
         QOpenGLVertexArrayObject vao;
         QOpenGLBuffer vbo;
         QOpenGLBuffer pointData;
-        QOpenGLBuffer ebo;
-        int numIndices;
+        int numVerts;
         PathMesh() :
             vbo(QOpenGLBuffer::VertexBuffer),
             pointData(QOpenGLBuffer::VertexBuffer),
-            ebo(QOpenGLBuffer::IndexBuffer),
-            numIndices(0) {}
+            numVerts(0) {}
     };
 
     void _setup();
@@ -105,7 +104,9 @@ protected:
 
     Track *_track;
 
-    BoundingBox _bbox;
+    BoundingBox _bounds;
+
+    MapPoint _positionOffset;
 
     Path _path_hi, _path_md, _path_lo, _path_xlo;
 
@@ -117,13 +118,13 @@ protected:
 
     QOpenGLShaderProgram *_shader;
 
-    QOpenGLShaderProgram *_particleShader;
+    QDateTime _startTime;
 
-    QDateTime _startTime, _endTime;
+    unsigned int _duration;
 
     ColorA _trackColor;
 
-    float _trackWidth;
+    unsigned int _trackWidth;
 
     TrackColourConfig _colourConfig;
 
