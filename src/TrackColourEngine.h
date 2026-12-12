@@ -56,6 +56,7 @@ struct TrackColourConfig {
     bool gapFilterEnabled = true;
     double gapThresholdMeters = 50.0;
     bool breakOnTrackSegment = true;
+    bool hideParticlesInGaps = false;
 
     static TrackColourConfig load()
     {
@@ -78,6 +79,7 @@ struct TrackColourConfig {
         c.gapFilterEnabled = qs.value("tracks/gapFilterEnabled", true).toBool();
         c.gapThresholdMeters = qs.value("tracks/gapThresholdMeters", 50.0).toDouble();
         c.breakOnTrackSegment = qs.value("tracks/breakOnTrackSegment", true).toBool();
+        c.hideParticlesInGaps = qs.value("tracks/hideParticlesInGaps", false).toBool();
         return c;
     }
 
@@ -97,6 +99,8 @@ struct TrackColourConfig {
         qs.setValue("tracks/gapFilterEnabled", gapFilterEnabled);
         qs.setValue("tracks/gapThresholdMeters", gapThresholdMeters);
         qs.setValue("tracks/breakOnTrackSegment", breakOnTrackSegment);
+        qs.setValue("tracks/hideParticlesInGaps", hideParticlesInGaps);
+    }
     }
 };
 
