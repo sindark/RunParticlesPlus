@@ -226,7 +226,7 @@ MainWindow::MainWindow(QWidget * parent,
             _layerListWidget, SLOT(slotSetSelectedLayers(QList<LayerId>)));
 
     /* About menu */
-    _showAboutDialogAction = new QAction("About RunParticles", this);
+    _showAboutDialogAction = new QAction("About RunParticlesPlus", this);
     _showAboutDialogAction->setMenuRole(QAction::AboutRole);
     connect(_showAboutDialogAction, &QAction::triggered,
             this, &MainWindow::slotShowAboutDialog);
@@ -296,6 +296,22 @@ MainWindow::_setupBasemapMenu()
 
     QSettings qs;
     QString currentProviderId = qs.value("tiles/providerId", "osm_dark").toString();
+
+    struct NoMapOpt { const char *id; const char *label; };
+    const NoMapOpt noMapOpts[] = {
+        { "none_black", "No Basemap (Black Background)" },
+        { "none_white", "No Basemap (White Background)" }
+    };
+    for (const auto &opt : noMapOpts) {
+        QAction *act = new QAction(opt.label, this);
+        act->setCheckable(true);
+        act->setData(QString(opt.id));
+        if (currentProviderId == opt.id)
+            act->setChecked(true);
+        _basemapProviderGroup->addAction(act);
+        basemapMenu->addAction(act);
+    }
+    basemapMenu->addSeparator();
 
     for (const TileProvider &p : OsmTileSource::builtInProviders()) {
         QAction *act = new QAction(p.name, this);
@@ -506,6 +522,16 @@ MainWindow::_setupTrackColouringMenu()
             this, &MainWindow::slotBreakOnTrackSegmentToggled);
     colourMenu->addAction(_breakSegmentAction);
 
+    QAction *hideDotsAct = new QAction("Hide Dots During GPS Gaps", this);
+    hideDotsAct->setCheckable(true);
+    hideDotsAct->setChecked(_colourConfig.hideParticlesInGaps);
+    connect(hideDotsAct, &QAction::toggled, this, [this](bool enabled) {
+        _colourConfig.hideParticlesInGaps = enabled;
+        _colourConfig.save();
+        slotReapplyTrackColouring();
+    });
+    colourMenu->addAction(hideDotsAct);
+
     _setGapThresholdAction = new QAction(
         QString("Set Gap Filter Threshold (%1 m)...").arg(int(_colourConfig.gapThresholdMeters)),
         this);
@@ -524,14 +550,22 @@ MainWindow::_applyBasemapSettings(bool ensureVisible)
     int overrideMode = qs.value("tiles/colorModeOverride", -1).toInt();
     float brightness = qs.value("tiles/brightness", 1.0f).toFloat();
 
+    bool noBasemap = (providerId == "none_black" || providerId == "none_white");
+    _settings->setBackgroundColor(
+        (providerId == "none_white") ? QColor(255, 255, 255) : QColor(0, 0, 0));
+
     for (const LayerPtr &layer : _glWidget->getMap()->getLayers()) {
         auto osm = std::dynamic_pointer_cast<OsmLayer>(layer);
         if (osm) {
-            osm->setProvider(providerId, customUrl, apiKey);
-            osm->setColorModeOverride(overrideMode);
-            osm->setBrightness(brightness);
-            if (ensureVisible)
-                osm->setVisible(true);
+            if (noBasemap) {
+                osm->setVisible(false);
+            } else {
+                osm->setProvider(providerId, customUrl, apiKey);
+                osm->setColorModeOverride(overrideMode);
+                osm->setBrightness(brightness);
+                if (ensureVisible)
+                    osm->setVisible(true);
+            }
             _layerListWidget->updateLayer(osm.get());
         }
     }
@@ -544,29 +578,32 @@ MainWindow::slotBasemapProviderSelected(QAction *action)
     if (!action)
         return;
     QString providerId = action->data().toString();
-    TileProvider provider = OsmTileSource::providerById(providerId);
 
-    if (providerId == "custom") {
-        QSettings qs;
-        if (qs.value("tiles/customUrl", "").toString().trimmed().isEmpty()) {
-            slotSetCustomTileUrl();
+    if (providerId != "none_black" && providerId != "none_white") {
+        TileProvider provider = OsmTileSource::providerById(providerId);
+
+        if (providerId == "custom") {
+            QSettings qs;
+            if (qs.value("tiles/customUrl", "").toString().trimmed().isEmpty()) {
+                slotSetCustomTileUrl();
+            }
+        } else if (provider.requiresApiKey) {
+            QSettings qs;
+            if (qs.value("tiles/apiKey", "").toString().trimmed().isEmpty()) {
+                slotSetTileApiKey();
+            }
         }
-    } else if (provider.requiresApiKey) {
-        QSettings qs;
-        if (qs.value("tiles/apiKey", "").toString().trimmed().isEmpty()) {
-            slotSetTileApiKey();
+
+        if (_basemapInvertAction) {
+            _basemapInvertAction->blockSignals(true);
+            _basemapInvertAction->setChecked(provider.defaultColorMode == 0);
+            _basemapInvertAction->blockSignals(false);
         }
     }
 
     QSettings qs;
     qs.setValue("tiles/providerId", providerId);
     qs.setValue("tiles/colorModeOverride", -1);
-
-    if (_basemapInvertAction) {
-        _basemapInvertAction->blockSignals(true);
-        _basemapInvertAction->setChecked(provider.defaultColorMode == 0);
-        _basemapInvertAction->blockSignals(false);
-    }
 
     _applyBasemapSettings(true);
 }
@@ -1324,8 +1361,14 @@ MainWindow::closeEvent(QCloseEvent *event)
 void
 MainWindow::_loadBaseMap()
 {
+    QSettings qs;
+    QString providerId = qs.value("tiles/providerId", "osm_dark").toString();
+    bool noBasemap = (providerId == "none_black" || providerId == "none_white");
+    _settings->setBackgroundColor(
+        (providerId == "none_white") ? QColor(255, 255, 255) : QColor(0, 0, 0));
+
     OsmLayer *layer = new OsmLayer();
-    layer->setVisible(_settings->getShowOpenStreetMap());
+    layer->setVisible(noBasemap ? false : _settings->getShowOpenStreetMap());
     _glWidget->getMap()->addLayer(layer);
 }
 
