@@ -9,7 +9,11 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleGetInfoString</key>
-	<string>RunParticlesPlus - Created with Qt/QMake</string>
+	<string>RunParticlesPlus 0.1.0-alpha</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.1.0-alpha</string>
+	<key>CFBundleVersion</key>
+	<string>0.1.0</string>
 	<key>CFBundleSignature</key>
 	<string>????</string>
 	<key>CFBundleExecutable</key>
