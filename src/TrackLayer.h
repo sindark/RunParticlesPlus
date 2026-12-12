@@ -71,6 +71,8 @@ public:
     void applyColourConfig(const TrackColourConfig &cfg,
                            const MetricPercentiles &pct);
 
+    void setWhiteBackground(bool whiteBg) { _whiteBg = whiteBg; }
+
     const RawTrackMetrics& rawMetrics();
 
 protected:
@@ -135,6 +137,8 @@ protected:
     bool _rawMetricsComputed;
 
     bool _pointDataDirty;
+
+    bool _whiteBg;
 
 };
 
