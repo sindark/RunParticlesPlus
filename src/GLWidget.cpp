@@ -8,6 +8,8 @@
 
 #include "GLWidget.h"
 
+#include <QSettings>
+
 #include <QMatrix4x4>
 #include <QSurfaceFormat>
 #include <QWindow>
@@ -73,6 +75,13 @@ GLWidget::paintGL()
     _hdrFbo->bind();
     f->glViewport(0, 0, pixelWidth, pixelHeight);
     f->glClearColor(0, 0, 0, 0);
+    QSettings tileQs;
+    QString tileProv = tileQs.value("tiles/providerId", "osm_dark").toString();
+    if (tileProv == "none_white") {
+        GLUtil::gl()->glClearColor(1.0f, 1.0f, 1.0f, 1.0f);
+    } else if (tileProv == "none_black") {
+        GLUtil::gl()->glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    }
     f->glClear(GL_COLOR_BUFFER_BIT);
     f->glEnable(GL_BLEND);
     f->glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
