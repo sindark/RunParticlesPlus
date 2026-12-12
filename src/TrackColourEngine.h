@@ -283,7 +283,7 @@ inline QColor interpolateRamp(double t)
 {
     const QVector<QColor> &bands = sixBandPalette();
     double u = std::clamp(t, 0.0, 1.0) * (bands.size() - 1);
-    int idx = std::min(int(std::floor(u)), bands.size() - 2);
+    int idx = std::min(int(std::floor(u)), int(bands.size()) - 2);
     double f = u - idx;
     const QColor &a = bands[idx];
     const QColor &b = bands[idx + 1];
@@ -326,7 +326,7 @@ inline QColor colourForMetricValue(double value,
     double hi = isSpeed ? cfg.maxSpeedKmh : cfg.maxSlopePct;
     double t = (hi > lo + 1e-6) ? std::clamp((value - lo) / (hi - lo), 0.0, 1.0) : 0.5;
     if (cfg.rampStyle == RampStyle::DiscreteBands) {
-        int bandIdx = std::min(int(std::floor(t * bands.size())), bands.size() - 1);
+        int bandIdx = std::min(int(std::floor(t * bands.size())), int(bands.size()) - 1);
         return bands[bandIdx];
     }
     return interpolateRamp(t);
