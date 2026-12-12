@@ -4,6 +4,7 @@
 #include <QMainWindow>
 #include <QAction>
 #include <QActionGroup>
+#include <QDialog>
 #include <QLineEdit>
 #include <QMenuBar>
 #include <QProgressDialog>
@@ -13,6 +14,7 @@
 #include <QNetworkDiskCache>
 #include <QUndoStack>
 #include <QTimer>
+#include <QVBoxLayout>
 
 #include "AboutDialog.h"
 #include "ExportImageDialog.h"
@@ -22,6 +24,7 @@
 #include "PlaybackWidget.h"
 #include "PreferencesDialog.h"
 #include "Settings.h"
+#include "TrackColourEngine.h"
 #include "TrackFileReader.h"
 #include "TrackLayer.h"
 
@@ -78,10 +81,6 @@ public:
 
     void applyTrackStyleRules(const TrackStyleRules &rules);
 
-    /* Deferred update restarts a timer that will update the map after a short
-     interval of time. This is used to prevent unnecessary redraws from
-     happening when loading thousands of new layers.
-     */
     void deferredUpdate();
 
 public slots:
@@ -115,10 +114,8 @@ public slots:
 
     void slotLayerVisibilityChanged(LayerId layerId, bool visible);
 
-    /* Slot for when the user edits a layer's name */
     void slotUserChangedLayerName(LayerId layerId, const QString &newName);
 
-    /* Slot for when the user edits the layer's sport field */
     void slotUserChangedLayerSport(LayerId layerId, const QString &newSport);
 
     void slotShowAboutDialog();
@@ -145,6 +142,8 @@ public slots:
 
     void slotSetStartingViewArea();
 
+    void slotCentreOnToronto();
+
     void slotAboutToQuit();
 
     void slotUpdate();
@@ -159,6 +158,32 @@ public slots:
 
     void slotSetTileApiKey();
 
+    void slotColourModeSelected(QAction *action);
+
+    void slotColourThemeSelected(QAction *action);
+
+    void slotDeterministicColoursToggled(bool deterministic);
+
+    void slotReshuffleColours();
+
+    void slotScaleModeSelected(QAction *action);
+
+    void slotRampStyleSelected(QAction *action);
+
+    void slotSetAbsoluteSpeedRange();
+
+    void slotSetAbsoluteSlopeRange();
+
+    void slotShowLegendDialog();
+
+    void slotGapFilterToggled(bool enabled);
+
+    void slotBreakOnTrackSegmentToggled(bool enabled);
+
+    void slotSetGapThreshold();
+
+    void slotReapplyTrackColouring();
+
 protected:
 
     enum {
@@ -171,7 +196,13 @@ protected:
 
     void _setupBasemapMenu();
 
+    void _setupTrackColouringMenu();
+
     void _applyBasemapSettings(bool ensureVisible = true);
+
+    void _scheduleRecolour();
+
+    void _updateLegendDialog();
 
     void _loadBaseMap();
 
@@ -192,11 +223,17 @@ protected:
             *_showAboutDialogAction, *_frameSelectedLayersAction,
             *_lockViewToLayerAction, *_showPreferencesDialogAction,
             *_clearRecentLayersMenuAction, *_clearRecentMapsMenuAction,
-            *_setStartingViewAreaAction, *_showExportImagesDialogAction,
+            *_setStartingViewAreaAction, *_centreOnTorontoAction,
+            *_showExportImagesDialogAction,
             *_undoAction, *_redoAction, *_quitAction,
             *_basemapInvertAction, *_setCustomTileUrlAction,
-            *_setTileApiKeyAction;
-    QActionGroup *_basemapProviderGroup, *_basemapBrightnessGroup;
+            *_setTileApiKeyAction,
+            *_deterministicColoursAction, *_reshuffleColoursAction,
+            *_setSpeedRangeAction, *_setSlopeRangeAction, *_showLegendAction,
+            *_gapFilterAction, *_breakSegmentAction, *_setGapThresholdAction;
+    QActionGroup *_basemapProviderGroup, *_basemapBrightnessGroup,
+                 *_colourModeGroup, *_colourThemeGroup,
+                 *_scaleModeGroup, *_rampStyleGroup;
     QShortcut *_playPauseShortcut, *_addLayerShortcut, *_saveMapShortcut,
               *_openMapShortcut, *_newMapShortcut, *_playShortcut,
               *_playReverseShortcut, *_pauseShortcut;
@@ -214,6 +251,11 @@ protected:
     ExportImageDialog *_exportImageDialog;
     QUndoStack *_undoStack;
     QTimer *_deferredUpdateTimer;
+    QTimer *_recolourTimer;
+    TrackColourConfig _colourConfig;
+    MetricPercentiles _lastPercentiles;
+    QDialog *_legendDialog;
+    QVBoxLayout *_legendLayout;
     QMap<DeferredLoadRequest*, LoadTrackLayerRequestPtr> _pendingTrackLoadRequests;
 };
 
