@@ -6,13 +6,16 @@
 #include <QEventLoop>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QInputDialog>
 #include <QMenu>
 #include <QMessageBox>
+#include <QSettings>
 
 #include "AddLayersCommand.h"
 #include "EditLayerCommand.h"
 #include "MapFileIO.h"
 #include "OsmLayer.h"
+#include "OsmTileSource.h"
 #include "RemoveLayersCommand.h"
 
 MainWindow::MainWindow(QWidget * parent,
@@ -23,6 +26,11 @@ MainWindow::MainWindow(QWidget * parent,
     _glWidget(new GLWidget()),
     _playbackWidget(new PlaybackWidget()),
     _layerListWidget(new LayerListWidget()),
+    _basemapInvertAction(nullptr),
+    _setCustomTileUrlAction(nullptr),
+    _setTileApiKeyAction(nullptr),
+    _basemapProviderGroup(nullptr),
+    _basemapBrightnessGroup(nullptr),
     _trackFileReader(new TrackFileReader(this)),
     _numPendingLayers(0),
     _aboutDialog(new AboutDialog(this)),
@@ -36,12 +44,12 @@ MainWindow::MainWindow(QWidget * parent,
     QString cacheDir = getNetworkCacheDir();
     _diskCache->setCacheDirectory(cacheDir);
     _networkAccessManager->setCache(_diskCache);
-    
+
     _preferencesDialog = new PreferencesDialog(_settings, this);
-    
+
     /* export images dialog */
     _exportImageDialog = new ExportImageDialog(_glWidget, _playbackWidget, this);
-    
+
     /* The trackFileReader reads tracks in the background */
     connect(_trackFileReader, &TrackFileReader::signalReady,
             this, &MainWindow::slotTrackFileLoaded);
@@ -53,11 +61,11 @@ MainWindow::MainWindow(QWidget * parent,
             _glWidget, &GLWidget::update);
     connect(_trackFileReader, &TrackFileReader::signalDone,
             _playbackWidget, &PlaybackWidget::hideProgress);
-    
+
     // Placeholder hidden centralWidget to keep Qt happy
     QWidget *myCentralWidget = new QWidget();
     setCentralWidget(myCentralWidget);
-    
+
     /* file menu */
     QMenu *_fileMenu = _menuBar->addMenu("File");
     _newMapAction = new QAction("&New Map", this);
@@ -106,7 +114,7 @@ MainWindow::MainWindow(QWidget * parent,
     _quitAction = new QAction("Exit", this);
     _fileMenu->addAction(_quitAction);
     connect(_quitAction, &QAction::triggered, this, &MainWindow::close);
-    
+
     /* Edit menu */
     QMenu *editMenu = _menuBar->addMenu("Edit");
     _undoAction = new QAction("Undo", this);
@@ -123,7 +131,7 @@ MainWindow::MainWindow(QWidget * parent,
             _redoAction, &QAction::setEnabled);
     connect(_undoStack, &QUndoStack::canUndoChanged,
             _undoAction, &QAction::setEnabled);
-    
+
     /* View menu */
     QMenu *_viewMenu = _menuBar->addMenu("View");
     _frameSelectedLayersAction = new QAction("Frame selected layers", this);
@@ -139,7 +147,10 @@ MainWindow::MainWindow(QWidget * parent,
             this, &MainWindow::slotFrameSelectedLayers);
     connect(_setStartingViewAreaAction, &QAction::triggered,
             this, &MainWindow::slotSetStartingViewArea);
-    
+
+    /* Basemap menu */
+    _setupBasemapMenu();
+
     /* Window menu */
     QMenu *_windowMenu = _menuBar->addMenu("Window");
     _playCtrlWindowAction = new QAction("Playback controls", this);
@@ -153,13 +164,13 @@ MainWindow::MainWindow(QWidget * parent,
     connect(_layerListWindowAction, SIGNAL(triggered()),
             SLOT(slotShowLayerListWidget()));
     connect(_mapWindowAction, SIGNAL(triggered()), SLOT(slotShowMapWindow()));
-    
+
     /* Playback controls */
     _forwardAction = new QAction("Play", this);
     _backAction = new QAction("Reverse", this);
     _rewindAction = new QAction("Rewind", this);
     _pauseAction = new QAction("Pause", this);
-    
+
     connect(_playbackWidget, SIGNAL(signalForward()),
             _forwardAction, SLOT(trigger()));
     connect(_playbackWidget, SIGNAL(signalBack()),
@@ -170,7 +181,7 @@ MainWindow::MainWindow(QWidget * parent,
             _rewindAction, SLOT(trigger()));
     connect(_playbackWidget, SIGNAL(signalPlaybackRateChanged(double)),
             this, SLOT(slotPlaybackRateChanged(double)));
-    
+
     connect(_forwardAction, SIGNAL(triggered()),
             _glWidget, SLOT(slotPlay()));
     connect(_backAction, SIGNAL(triggered()),
@@ -179,17 +190,17 @@ MainWindow::MainWindow(QWidget * parent,
             _glWidget, SLOT(slotPause()));
     connect(_rewindAction, SIGNAL(triggered()),
             _glWidget, SLOT(slotRewind()));
-    
+
     connect(_playbackWidget, SIGNAL(signalTimeSliderChanged(int)),
             SLOT(onTimeSliderDrag(int)));
-    
+
     connect(_glWidget, SIGNAL(signalTimeChanged(double)),
             this, SLOT(slotTimeChanged(double)));
     connect(_glWidget->getMap(), SIGNAL(signalLayerAdded(LayerId)),
             this, SLOT(slotLayerAdded(LayerId)));
     connect(_glWidget, SIGNAL(signalLayersSelected(QList<LayerId>)),
             _layerListWidget, SLOT(slotSetSelectedLayers(QList<LayerId>)));
-    
+
     /* About menu */
     _showAboutDialogAction = new QAction("About RunParticles", this);
     _showAboutDialogAction->setMenuRole(QAction::AboutRole);
@@ -197,7 +208,7 @@ MainWindow::MainWindow(QWidget * parent,
             this, &MainWindow::slotShowAboutDialog);
     QMenu *aboutMenu = _menuBar->addMenu("About...");
     aboutMenu->addAction(_showAboutDialogAction);
-    
+
     /* Preferences menu item */
     _showPreferencesDialogAction = new QAction("Preferences...", this);
     _showPreferencesDialogAction->setMenuRole(QAction::PreferencesRole);
@@ -205,10 +216,10 @@ MainWindow::MainWindow(QWidget * parent,
             this, &MainWindow::slotShowPreferencesDialog);
     QMenu *prefsMenu = _menuBar->addMenu("Preferences...");
     prefsMenu->addAction(_showPreferencesDialogAction);
-    
+
     // Application keyboard shortcuts
     _setupShortcuts();
-    
+
     // Connect the layer list signals
     connect(_layerListWidget, &LayerListWidget::signalFrameLayers,
             this, &MainWindow::slotFrameLayers);
@@ -227,27 +238,226 @@ MainWindow::MainWindow(QWidget * parent,
             this, &MainWindow::slotUserChangedLayerName);
     connect(_layerListWidget, &LayerListWidget::signalLayerSportChanged,
             this, &MainWindow::slotUserChangedLayerSport);
-    
+
     connect(qApp, &QCoreApplication::aboutToQuit,
             this, &MainWindow::slotAboutToQuit);
-    
+
     _deferredUpdateTimer->setSingleShot(true);
     connect(_deferredUpdateTimer, &QTimer::timeout,
             this, &MainWindow::slotUpdate);
-    
+
     slotTimeChanged(0);
     restoreSettings();
     _glWidget->frameLonLatBox(_settings->getStartingViewArea());
     _layerListWidget->show();
     _playbackWidget->show();
     _glWidget->show();
-    
+
     _loadBaseMap();
 }
 
 MainWindow::~MainWindow()
 {
     // empty
+}
+
+void
+MainWindow::_setupBasemapMenu()
+{
+    QMenu *basemapMenu = _menuBar->addMenu("Basemap");
+    _basemapProviderGroup = new QActionGroup(this);
+    _basemapProviderGroup->setExclusive(true);
+
+    QSettings qs;
+    QString currentProviderId = qs.value("tiles/providerId", "osm_dark").toString();
+
+    for (const TileProvider &p : OsmTileSource::builtInProviders()) {
+        QAction *act = new QAction(p.name, this);
+        act->setCheckable(true);
+        act->setData(p.id);
+        if (p.id == currentProviderId)
+            act->setChecked(true);
+        _basemapProviderGroup->addAction(act);
+        basemapMenu->addAction(act);
+    }
+    connect(_basemapProviderGroup, &QActionGroup::triggered,
+            this, &MainWindow::slotBasemapProviderSelected);
+
+    basemapMenu->addSeparator();
+
+    TileProvider activeProvider = OsmTileSource::providerById(currentProviderId);
+    int overrideMode = qs.value("tiles/colorModeOverride", -1).toInt();
+    bool isInverted = (overrideMode == 0) ||
+                      (overrideMode == -1 && activeProvider.defaultColorMode == 0);
+
+    _basemapInvertAction = new QAction("Invert Map Colours (Dark Mode)", this);
+    _basemapInvertAction->setCheckable(true);
+    _basemapInvertAction->setChecked(isInverted);
+    connect(_basemapInvertAction, &QAction::toggled,
+            this, &MainWindow::slotBasemapInvertToggled);
+    basemapMenu->addAction(_basemapInvertAction);
+
+    QMenu *brightnessMenu = basemapMenu->addMenu("Map Brightness");
+    _basemapBrightnessGroup = new QActionGroup(this);
+    _basemapBrightnessGroup->setExclusive(true);
+    float savedBrightness = qs.value("tiles/brightness", 1.0f).toFloat();
+    const int percents[] = { 100, 85, 70, 55, 40, 25 };
+    int closestIdx = 0;
+    float bestDiff = 10.0f;
+    for (int i = 0; i < 6; ++i) {
+        float diff = qAbs((percents[i] / 100.0f) - savedBrightness);
+        if (diff < bestDiff) {
+            bestDiff = diff;
+            closestIdx = i;
+        }
+    }
+    for (int i = 0; i < 6; ++i) {
+        QAction *bAct = new QAction(QString("%1%").arg(percents[i]), this);
+        bAct->setCheckable(true);
+        bAct->setData(percents[i] / 100.0f);
+        if (i == closestIdx)
+            bAct->setChecked(true);
+        _basemapBrightnessGroup->addAction(bAct);
+        brightnessMenu->addAction(bAct);
+    }
+    connect(_basemapBrightnessGroup, &QActionGroup::triggered,
+            this, &MainWindow::slotBasemapBrightnessSelected);
+
+    basemapMenu->addSeparator();
+
+    _setCustomTileUrlAction = new QAction("Customise XYZ URL...", this);
+    connect(_setCustomTileUrlAction, &QAction::triggered,
+            this, &MainWindow::slotSetCustomTileUrl);
+    basemapMenu->addAction(_setCustomTileUrlAction);
+
+    _setTileApiKeyAction = new QAction("Set Tile API Key (CARTO / Google)...", this);
+    connect(_setTileApiKeyAction, &QAction::triggered,
+            this, &MainWindow::slotSetTileApiKey);
+    basemapMenu->addAction(_setTileApiKeyAction);
+}
+
+void
+MainWindow::_applyBasemapSettings(bool ensureVisible)
+{
+    QSettings qs;
+    QString providerId = qs.value("tiles/providerId", "osm_dark").toString();
+    QString customUrl = qs.value("tiles/customUrl", "").toString();
+    QString apiKey = qs.value("tiles/apiKey", "").toString();
+    int overrideMode = qs.value("tiles/colorModeOverride", -1).toInt();
+    float brightness = qs.value("tiles/brightness", 1.0f).toFloat();
+
+    for (const LayerPtr &layer : _glWidget->getMap()->getLayers()) {
+        auto osm = std::dynamic_pointer_cast<OsmLayer>(layer);
+        if (osm) {
+            osm->setProvider(providerId, customUrl, apiKey);
+            osm->setColorModeOverride(overrideMode);
+            osm->setBrightness(brightness);
+            if (ensureVisible)
+                osm->setVisible(true);
+            _layerListWidget->updateLayer(osm.get());
+        }
+    }
+    _glWidget->update();
+}
+
+void
+MainWindow::slotBasemapProviderSelected(QAction *action)
+{
+    if (!action)
+        return;
+    QString providerId = action->data().toString();
+    TileProvider provider = OsmTileSource::providerById(providerId);
+
+    if (providerId == "custom") {
+        QSettings qs;
+        if (qs.value("tiles/customUrl", "").toString().trimmed().isEmpty()) {
+            slotSetCustomTileUrl();
+        }
+    } else if (provider.requiresApiKey) {
+        QSettings qs;
+        if (qs.value("tiles/apiKey", "").toString().trimmed().isEmpty()) {
+            slotSetTileApiKey();
+        }
+    }
+
+    QSettings qs;
+    qs.setValue("tiles/providerId", providerId);
+    qs.setValue("tiles/colorModeOverride", -1);
+
+    if (_basemapInvertAction) {
+        _basemapInvertAction->blockSignals(true);
+        _basemapInvertAction->setChecked(provider.defaultColorMode == 0);
+        _basemapInvertAction->blockSignals(false);
+    }
+
+    _applyBasemapSettings(true);
+}
+
+void
+MainWindow::slotBasemapInvertToggled(bool inverted)
+{
+    QSettings qs;
+    qs.setValue("tiles/colorModeOverride", inverted ? 0 : 1);
+    _applyBasemapSettings(false);
+}
+
+void
+MainWindow::slotBasemapBrightnessSelected(QAction *action)
+{
+    if (!action)
+        return;
+    float brightness = action->data().toFloat();
+    QSettings qs;
+    qs.setValue("tiles/brightness", brightness);
+    _applyBasemapSettings(false);
+}
+
+void
+MainWindow::slotSetCustomTileUrl()
+{
+    QSettings qs;
+    QString current = qs.value(
+        "tiles/customUrl",
+        "https://tile.openstreetmap.org/{z}/{x}/{y}.png").toString();
+    bool ok = false;
+    QString url = QInputDialog::getText(
+        this,
+        "Customise XYZ Tile URL",
+        "Enter an XYZ tile URL template using {z}, {x}, {y} (and optional {s} or {apiKey}):",
+        QLineEdit::Normal,
+        current,
+        &ok);
+    if (!ok)
+        return;
+    qs.setValue("tiles/customUrl", url.trimmed());
+    qs.setValue("tiles/providerId", "custom");
+
+    if (_basemapProviderGroup) {
+        for (QAction *a : _basemapProviderGroup->actions()) {
+            if (a->data().toString() == "custom")
+                a->setChecked(true);
+        }
+    }
+    _applyBasemapSettings(true);
+}
+
+void
+MainWindow::slotSetTileApiKey()
+{
+    QSettings qs;
+    QString current = qs.value("tiles/apiKey", "").toString();
+    bool ok = false;
+    QString key = QInputDialog::getText(
+        this,
+        "Set Tile API Key",
+        "Enter your API key (used by CARTO Dark Matter or Google Official Map Tiles API):",
+        QLineEdit::Normal,
+        current,
+        &ok);
+    if (!ok)
+        return;
+    qs.setValue("tiles/apiKey", key.trimmed());
+    _applyBasemapSettings(false);
 }
 
 void
@@ -609,11 +819,11 @@ MainWindow::_addPathToRecentMenu(QMenu *theMenu, const QString &path)
             last = action;
         }
     }
-    
+
     if (last && recents.length() > _numRecentFiles+2) {
         theMenu->removeAction(last);
     }
-    
+
     QAction *thisAction = new QAction(thisFile.fileName(), this);
     thisAction->setData(QVariant(path));
     if (recents.empty()) {
@@ -702,12 +912,12 @@ MainWindow::slotLayerAdded(LayerId layerId)
     Layer *layer = _glWidget->getMap()->getLayer(layerId);
     if (layer) {
         _layerListWidget->addLayer(layer);
-        
+
         if (!_lastLayerPathAdded.isEmpty() &&
             layer->sourceFilePath() == _lastLayerPathAdded)
             _layersToFrame.append(layer->id());
     }
-    
+
     /* If the user explicitly added a path and the map is done projecting,
        frame all the layers that came from that path.
      */
@@ -755,7 +965,7 @@ MainWindow::slotLayerVisibilityChanged(LayerId layerId, bool visible)
 void
 MainWindow::slotUserChangedLayerName(LayerId layerId, const QString &newName)
 {
-    EditLayerCommand *cmd = new EditLayerCommand(this, layerId, EditTypeName, 
+    EditLayerCommand *cmd = new EditLayerCommand(this, layerId, EditTypeName,
                                                  newName);
     _undoStack->push(cmd);
 }
