@@ -6,9 +6,12 @@
 #include <QEventLoop>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QHBoxLayout>
 #include <QInputDialog>
+#include <QLabel>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPixmap>
 #include <QSettings>
 
 #include "AddLayersCommand.h"
@@ -26,17 +29,34 @@ MainWindow::MainWindow(QWidget * parent,
     _glWidget(new GLWidget()),
     _playbackWidget(new PlaybackWidget()),
     _layerListWidget(new LayerListWidget()),
+    _centreOnTorontoAction(nullptr),
     _basemapInvertAction(nullptr),
     _setCustomTileUrlAction(nullptr),
     _setTileApiKeyAction(nullptr),
+    _deterministicColoursAction(nullptr),
+    _reshuffleColoursAction(nullptr),
+    _setSpeedRangeAction(nullptr),
+    _setSlopeRangeAction(nullptr),
+    _showLegendAction(nullptr),
+    _gapFilterAction(nullptr),
+    _breakSegmentAction(nullptr),
+    _setGapThresholdAction(nullptr),
     _basemapProviderGroup(nullptr),
     _basemapBrightnessGroup(nullptr),
+    _colourModeGroup(nullptr),
+    _colourThemeGroup(nullptr),
+    _scaleModeGroup(nullptr),
+    _rampStyleGroup(nullptr),
     _trackFileReader(new TrackFileReader(this)),
     _numPendingLayers(0),
     _aboutDialog(new AboutDialog(this)),
     _settings(new Settings(this)),
     _undoStack(new QUndoStack(this)),
-    _deferredUpdateTimer(new QTimer(this))
+    _deferredUpdateTimer(new QTimer(this)),
+    _recolourTimer(new QTimer(this)),
+    _colourConfig(TrackColourConfig::load()),
+    _legendDialog(nullptr),
+    _legendLayout(nullptr)
 {
     _networkAccessManager = Singleton<QNetworkAccessManager>::Instance();
     _networkAccessManager->setParent(this);
@@ -62,7 +82,6 @@ MainWindow::MainWindow(QWidget * parent,
     connect(_trackFileReader, &TrackFileReader::signalDone,
             _playbackWidget, &PlaybackWidget::hideProgress);
 
-    // Placeholder hidden centralWidget to keep Qt happy
     QWidget *myCentralWidget = new QWidget();
     setCentralWidget(myCentralWidget);
 
@@ -137,19 +156,24 @@ MainWindow::MainWindow(QWidget * parent,
     _frameSelectedLayersAction = new QAction("Frame selected layers", this);
     _lockViewToLayerAction = new QAction("Lock view to selected layer", this);
     _setStartingViewAreaAction = new QAction("Set starting view area", this);
+    _centreOnTorontoAction = new QAction("Centre on Toronto", this);
     _viewMenu->addAction(_frameSelectedLayersAction);
     _viewMenu->addAction(_lockViewToLayerAction);
     _viewMenu->addSeparator();
     _viewMenu->addAction(_setStartingViewAreaAction);
+    _viewMenu->addAction(_centreOnTorontoAction);
     connect(_lockViewToLayerAction, &QAction::triggered,
             this, &MainWindow::slotLockViewToSelectedLayer);
     connect(_frameSelectedLayersAction, &QAction::triggered,
             this, &MainWindow::slotFrameSelectedLayers);
     connect(_setStartingViewAreaAction, &QAction::triggered,
             this, &MainWindow::slotSetStartingViewArea);
+    connect(_centreOnTorontoAction, &QAction::triggered,
+            this, &MainWindow::slotCentreOnToronto);
 
-    /* Basemap menu */
+    /* Basemap and Track Colouring menus */
     _setupBasemapMenu();
+    _setupTrackColouringMenu();
 
     /* Window menu */
     QMenu *_windowMenu = _menuBar->addMenu("Window");
@@ -217,10 +241,8 @@ MainWindow::MainWindow(QWidget * parent,
     QMenu *prefsMenu = _menuBar->addMenu("Preferences...");
     prefsMenu->addAction(_showPreferencesDialogAction);
 
-    // Application keyboard shortcuts
     _setupShortcuts();
 
-    // Connect the layer list signals
     connect(_layerListWidget, &LayerListWidget::signalFrameLayers,
             this, &MainWindow::slotFrameLayers);
     connect(_layerListWidget,
@@ -245,6 +267,10 @@ MainWindow::MainWindow(QWidget * parent,
     _deferredUpdateTimer->setSingleShot(true);
     connect(_deferredUpdateTimer, &QTimer::timeout,
             this, &MainWindow::slotUpdate);
+
+    _recolourTimer->setSingleShot(true);
+    connect(_recolourTimer, &QTimer::timeout,
+            this, &MainWindow::slotReapplyTrackColouring);
 
     slotTimeChanged(0);
     restoreSettings();
@@ -334,6 +360,158 @@ MainWindow::_setupBasemapMenu()
     connect(_setTileApiKeyAction, &QAction::triggered,
             this, &MainWindow::slotSetTileApiKey);
     basemapMenu->addAction(_setTileApiKeyAction);
+}
+
+void
+MainWindow::_setupTrackColouringMenu()
+{
+    QMenu *colourMenu = _menuBar->addMenu("Colouring");
+
+    _colourModeGroup = new QActionGroup(this);
+    _colourModeGroup->setExclusive(true);
+
+    struct ModeItem { TrackColourMode mode; const char *label; };
+    const ModeItem modeItems[] = {
+        { TrackColourMode::ByActivityType,    "By Activity Type (Original)" },
+        { TrackColourMode::OneColourPerTrack, "One Colour per Track (Automatic)" },
+        { TrackColourMode::BySpeed,           "By Speed (km/h)" },
+        { TrackColourMode::BySlope,           "By Slope / Grade (%)" }
+    };
+    for (const auto &item : modeItems) {
+        QAction *act = new QAction(item.label, this);
+        act->setCheckable(true);
+        act->setData(int(item.mode));
+        if (_colourConfig.mode == item.mode)
+            act->setChecked(true);
+        _colourModeGroup->addAction(act);
+        colourMenu->addAction(act);
+    }
+    connect(_colourModeGroup, &QActionGroup::triggered,
+            this, &MainWindow::slotColourModeSelected);
+
+    colourMenu->addSeparator();
+
+    QMenu *themeMenu = colourMenu->addMenu("Automatic Colour Palette");
+    _colourThemeGroup = new QActionGroup(this);
+    _colourThemeGroup->setExclusive(true);
+
+    struct ThemeItem { TrackColourTheme theme; const char *label; };
+    const ThemeItem themeItems[] = {
+        { TrackColourTheme::Distinct,    "Most Visually Distinct (Golden-Angle)" },
+        { TrackColourTheme::RandomRGB,   "All RGB Colours Randomly" },
+        { TrackColourTheme::Pastels,     "Pastels" },
+        { TrackColourTheme::Neon,        "Neon / Vivid" },
+        { TrackColourTheme::WarmSunset,  "Warm Sunset" },
+        { TrackColourTheme::CoolOcean,   "Cool Ocean" },
+        { TrackColourTheme::EarthForest, "Earth & Forest" }
+    };
+    for (const auto &item : themeItems) {
+        QAction *act = new QAction(item.label, this);
+        act->setCheckable(true);
+        act->setData(int(item.theme));
+        if (_colourConfig.theme == item.theme)
+            act->setChecked(true);
+        _colourThemeGroup->addAction(act);
+        themeMenu->addAction(act);
+    }
+    connect(_colourThemeGroup, &QActionGroup::triggered,
+            this, &MainWindow::slotColourThemeSelected);
+
+    themeMenu->addSeparator();
+    _deterministicColoursAction = new QAction("Consistent Colour per Track Name", this);
+    _deterministicColoursAction->setCheckable(true);
+    _deterministicColoursAction->setChecked(_colourConfig.deterministicByName);
+    connect(_deterministicColoursAction, &QAction::toggled,
+            this, &MainWindow::slotDeterministicColoursToggled);
+    themeMenu->addAction(_deterministicColoursAction);
+
+    _reshuffleColoursAction = new QAction("Reshuffle Automatic Colours", this);
+    connect(_reshuffleColoursAction, &QAction::triggered,
+            this, &MainWindow::slotReshuffleColours);
+    colourMenu->addAction(_reshuffleColoursAction);
+
+    colourMenu->addSeparator();
+
+    QMenu *scaleMenu = colourMenu->addMenu("Speed & Slope Scaling");
+    _scaleModeGroup = new QActionGroup(this);
+    _scaleModeGroup->setExclusive(true);
+
+    QAction *pctAct = new QAction("Collection Percentiles (P10 / P25 / P50 / P75 / P90)", this);
+    pctAct->setCheckable(true);
+    pctAct->setData(int(MetricScaleMode::CollectionPercentiles));
+    pctAct->setChecked(_colourConfig.scaleMode == MetricScaleMode::CollectionPercentiles);
+    _scaleModeGroup->addAction(pctAct);
+    scaleMenu->addAction(pctAct);
+
+    QAction *absAct = new QAction("Absolute Range (Manual Min / Max)", this);
+    absAct->setCheckable(true);
+    absAct->setData(int(MetricScaleMode::AbsoluteRange));
+    absAct->setChecked(_colourConfig.scaleMode == MetricScaleMode::AbsoluteRange);
+    _scaleModeGroup->addAction(absAct);
+    scaleMenu->addAction(absAct);
+
+    connect(_scaleModeGroup, &QActionGroup::triggered,
+            this, &MainWindow::slotScaleModeSelected);
+
+    scaleMenu->addSeparator();
+    _rampStyleGroup = new QActionGroup(this);
+    _rampStyleGroup->setExclusive(true);
+
+    QAction *bandAct = new QAction("6-Band Legend Colours (Discrete)", this);
+    bandAct->setCheckable(true);
+    bandAct->setData(int(RampStyle::DiscreteBands));
+    bandAct->setChecked(_colourConfig.rampStyle == RampStyle::DiscreteBands);
+    _rampStyleGroup->addAction(bandAct);
+    scaleMenu->addAction(bandAct);
+
+    QAction *smoothAct = new QAction("Smooth Colour Gradient", this);
+    smoothAct->setCheckable(true);
+    smoothAct->setData(int(RampStyle::SmoothGradient));
+    smoothAct->setChecked(_colourConfig.rampStyle == RampStyle::SmoothGradient);
+    _rampStyleGroup->addAction(smoothAct);
+    scaleMenu->addAction(smoothAct);
+
+    connect(_rampStyleGroup, &QActionGroup::triggered,
+            this, &MainWindow::slotRampStyleSelected);
+
+    scaleMenu->addSeparator();
+    _setSpeedRangeAction = new QAction("Set Absolute Speed Range (km/h)...", this);
+    connect(_setSpeedRangeAction, &QAction::triggered,
+            this, &MainWindow::slotSetAbsoluteSpeedRange);
+    scaleMenu->addAction(_setSpeedRangeAction);
+
+    _setSlopeRangeAction = new QAction("Set Absolute Slope Range (%)...", this);
+    connect(_setSlopeRangeAction, &QAction::triggered,
+            this, &MainWindow::slotSetAbsoluteSlopeRange);
+    scaleMenu->addAction(_setSlopeRangeAction);
+
+    _showLegendAction = new QAction("Show Speed / Slope Legend...", this);
+    connect(_showLegendAction, &QAction::triggered,
+            this, &MainWindow::slotShowLegendDialog);
+    colourMenu->addAction(_showLegendAction);
+
+    colourMenu->addSeparator();
+
+    _gapFilterAction = new QAction("Filter GPS Straight-Line Gaps", this);
+    _gapFilterAction->setCheckable(true);
+    _gapFilterAction->setChecked(_colourConfig.gapFilterEnabled);
+    connect(_gapFilterAction, &QAction::toggled,
+            this, &MainWindow::slotGapFilterToggled);
+    colourMenu->addAction(_gapFilterAction);
+
+    _breakSegmentAction = new QAction("Break on GPX Track Segments (<trkseg>)", this);
+    _breakSegmentAction->setCheckable(true);
+    _breakSegmentAction->setChecked(_colourConfig.breakOnTrackSegment);
+    connect(_breakSegmentAction, &QAction::toggled,
+            this, &MainWindow::slotBreakOnTrackSegmentToggled);
+    colourMenu->addAction(_breakSegmentAction);
+
+    _setGapThresholdAction = new QAction(
+        QString("Set Gap Filter Threshold (%1 m)...").arg(int(_colourConfig.gapThresholdMeters)),
+        this);
+    connect(_setGapThresholdAction, &QAction::triggered,
+            this, &MainWindow::slotSetGapThreshold);
+    colourMenu->addAction(_setGapThresholdAction);
 }
 
 void
@@ -461,52 +639,407 @@ MainWindow::slotSetTileApiKey()
 }
 
 void
+MainWindow::slotColourModeSelected(QAction *action)
+{
+    if (!action)
+        return;
+    _colourConfig.mode = static_cast<TrackColourMode>(action->data().toInt());
+    _colourConfig.save();
+    slotReapplyTrackColouring();
+}
+
+void
+MainWindow::slotColourThemeSelected(QAction *action)
+{
+    if (!action)
+        return;
+    _colourConfig.theme = static_cast<TrackColourTheme>(action->data().toInt());
+    _colourConfig.mode = TrackColourMode::OneColourPerTrack;
+    _colourConfig.save();
+
+    if (_colourModeGroup) {
+        for (QAction *a : _colourModeGroup->actions()) {
+            if (a->data().toInt() == int(TrackColourMode::OneColourPerTrack))
+                a->setChecked(true);
+        }
+    }
+    slotReapplyTrackColouring();
+}
+
+void
+MainWindow::slotDeterministicColoursToggled(bool deterministic)
+{
+    _colourConfig.deterministicByName = deterministic;
+    _colourConfig.save();
+    slotReapplyTrackColouring();
+}
+
+void
+MainWindow::slotReshuffleColours()
+{
+    ++_colourConfig.randomSeed;
+    _colourConfig.mode = TrackColourMode::OneColourPerTrack;
+    _colourConfig.save();
+
+    if (_colourModeGroup) {
+        for (QAction *a : _colourModeGroup->actions()) {
+            if (a->data().toInt() == int(TrackColourMode::OneColourPerTrack))
+                a->setChecked(true);
+        }
+    }
+    slotReapplyTrackColouring();
+}
+
+void
+MainWindow::slotScaleModeSelected(QAction *action)
+{
+    if (!action)
+        return;
+    _colourConfig.scaleMode = static_cast<MetricScaleMode>(action->data().toInt());
+    _colourConfig.save();
+    slotReapplyTrackColouring();
+}
+
+void
+MainWindow::slotRampStyleSelected(QAction *action)
+{
+    if (!action)
+        return;
+    _colourConfig.rampStyle = static_cast<RampStyle>(action->data().toInt());
+    _colourConfig.save();
+    slotReapplyTrackColouring();
+}
+
+void
+MainWindow::slotSetAbsoluteSpeedRange()
+{
+    bool ok1 = false;
+    double minSpd = QInputDialog::getDouble(
+        this, "Absolute Speed Minimum",
+        "Minimum speed (km/h):", _colourConfig.minSpeedKmh, 0.0, 200.0, 1, &ok1);
+    if (!ok1)
+        return;
+    bool ok2 = false;
+    double maxSpd = QInputDialog::getDouble(
+        this, "Absolute Speed Maximum",
+        "Maximum speed (km/h):", std::max(minSpd + 1.0, _colourConfig.maxSpeedKmh),
+        minSpd + 0.5, 300.0, 1, &ok2);
+    if (!ok2)
+        return;
+
+    _colourConfig.minSpeedKmh = minSpd;
+    _colourConfig.maxSpeedKmh = maxSpd;
+    _colourConfig.scaleMode = MetricScaleMode::AbsoluteRange;
+    _colourConfig.mode = TrackColourMode::BySpeed;
+    _colourConfig.save();
+
+    for (QAction *a : _scaleModeGroup->actions()) {
+        if (a->data().toInt() == int(MetricScaleMode::AbsoluteRange))
+            a->setChecked(true);
+    }
+    for (QAction *a : _colourModeGroup->actions()) {
+        if (a->data().toInt() == int(TrackColourMode::BySpeed))
+            a->setChecked(true);
+    }
+    slotReapplyTrackColouring();
+}
+
+void
+MainWindow::slotSetAbsoluteSlopeRange()
+{
+    bool ok1 = false;
+    double minSlp = QInputDialog::getDouble(
+        this, "Absolute Slope Minimum",
+        "Minimum slope / downhill grade (%):", _colourConfig.minSlopePct, -40.0, 40.0, 1, &ok1);
+    if (!ok1)
+        return;
+    bool ok2 = false;
+    double maxSlp = QInputDialog::getDouble(
+        this, "Absolute Slope Maximum",
+        "Maximum slope / uphill grade (%):", std::max(minSlp + 1.0, _colourConfig.maxSlopePct),
+        minSlp + 0.5, 40.0, 1, &ok2);
+    if (!ok2)
+        return;
+
+    _colourConfig.minSlopePct = minSlp;
+    _colourConfig.maxSlopePct = maxSlp;
+    _colourConfig.scaleMode = MetricScaleMode::AbsoluteRange;
+    _colourConfig.mode = TrackColourMode::BySlope;
+    _colourConfig.save();
+
+    for (QAction *a : _scaleModeGroup->actions()) {
+        if (a->data().toInt() == int(MetricScaleMode::AbsoluteRange))
+            a->setChecked(true);
+    }
+    for (QAction *a : _colourModeGroup->actions()) {
+        if (a->data().toInt() == int(TrackColourMode::BySlope))
+            a->setChecked(true);
+    }
+    slotReapplyTrackColouring();
+}
+
+void
+MainWindow::slotGapFilterToggled(bool enabled)
+{
+    _colourConfig.gapFilterEnabled = enabled;
+    _colourConfig.save();
+    slotReapplyTrackColouring();
+}
+
+void
+MainWindow::slotBreakOnTrackSegmentToggled(bool enabled)
+{
+    _colourConfig.breakOnTrackSegment = enabled;
+    _colourConfig.save();
+    slotReapplyTrackColouring();
+}
+
+void
+MainWindow::slotSetGapThreshold()
+{
+    bool ok = false;
+    double metres = QInputDialog::getDouble(
+        this,
+        "GPS Gap Filter Threshold",
+        "Suppress straight lines across GPS coordinate gaps larger than (metres):",
+        _colourConfig.gapThresholdMeters, 5.0, 10000.0, 0, &ok);
+    if (!ok)
+        return;
+    _colourConfig.gapThresholdMeters = metres;
+    _colourConfig.gapFilterEnabled = true;
+    _colourConfig.save();
+
+    if (_gapFilterAction)
+        _gapFilterAction->setChecked(true);
+    if (_setGapThresholdAction)
+        _setGapThresholdAction->setText(
+            QString("Set Gap Filter Threshold (%1 m)...").arg(int(metres)));
+    slotReapplyTrackColouring();
+}
+
+void
+MainWindow::_scheduleRecolour()
+{
+    _recolourTimer->start(100);
+}
+
+void
+MainWindow::slotReapplyTrackColouring()
+{
+    QList<TrackLayerPtr> trackLayers;
+    for (const LayerPtr &layer : _glWidget->getMap()->getLayers()) {
+        TrackLayerPtr trk = std::dynamic_pointer_cast<TrackLayer>(layer);
+        if (trk)
+            trackLayers.append(trk);
+    }
+
+    MetricPercentiles emptyPct;
+    for (const TrackLayerPtr &trk : trackLayers) {
+        trk->applyColourConfig(_colourConfig, emptyPct);
+    }
+
+    MetricPercentiles pct;
+    bool bySpeed = (_colourConfig.mode == TrackColourMode::BySpeed);
+    bool bySlope = (_colourConfig.mode == TrackColourMode::BySlope);
+
+    if ((bySpeed || bySlope) &&
+        _colourConfig.scaleMode == MetricScaleMode::CollectionPercentiles)
+    {
+        QVector<double> samples;
+        for (const TrackLayerPtr &trk : trackLayers) {
+            const RawTrackMetrics &m = trk->rawMetrics();
+            const int n = m.relTime.size();
+            for (int i = 0; i < n; ++i) {
+                if (m.isGap[i])
+                    continue;
+                if (bySpeed && m.hasSpeed[i])
+                    samples.append(double(m.speedKmh[i]));
+                else if (bySlope && m.hasSlope[i])
+                    samples.append(double(m.slopePct[i]));
+            }
+        }
+        pct = TrackColourEngine::computePercentiles(samples);
+    }
+    _lastPercentiles = pct;
+
+    TrackStyleRules rules = _settings->getTrackStyleRules();
+    for (int i = 0; i < trackLayers.size(); ++i) {
+        const TrackLayerPtr &trk = trackLayers[i];
+        if (_colourConfig.mode == TrackColourMode::ByActivityType) {
+            TrackStyleRule rule = rules.getStyleForTrackType(trk->sport());
+            trk->setTrackColor(ColorA(rule.color.redF(),
+                                      rule.color.greenF(),
+                                      rule.color.blueF(), 1.0f));
+            trk->setTrackWidth(rule.width);
+        } else if (_colourConfig.mode == TrackColourMode::OneColourPerTrack) {
+            QString key = trk->sourceFilePath().isEmpty()
+                ? trk->name()
+                : (trk->sourceFilePath() + "::" + trk->name());
+            QColor c = TrackColourEngine::generateTrackColour(size_t(i), key, _colourConfig);
+            trk->setTrackColor(ColorA(c.redF(), c.greenF(), c.blueF(), 1.0f));
+        } else {
+            QColor c = TrackColourEngine::sixBandPalette()[2];
+            trk->setTrackColor(ColorA(c.redF(), c.greenF(), c.blueF(), 1.0f));
+        }
+        trk->applyColourConfig(_colourConfig, pct);
+        _layerListWidget->updateLayer(trk.get());
+    }
+
+    _updateLegendDialog();
+    _glWidget->update();
+}
+
+void
+MainWindow::slotShowLegendDialog()
+{
+    if (!_legendDialog) {
+        _legendDialog = new QDialog(this);
+        _legendDialog->setWindowTitle("Colour Legend");
+        _legendDialog->setMinimumWidth(300);
+        _legendLayout = new QVBoxLayout(_legendDialog);
+        _legendLayout->setContentsMargins(16, 16, 16, 16);
+        _legendLayout->setSpacing(8);
+    }
+    _updateLegendDialog();
+    _legendDialog->show();
+    _legendDialog->raise();
+}
+
+void
+MainWindow::_updateLegendDialog()
+{
+    if (!_legendDialog || !_legendLayout)
+        return;
+
+    while (QLayoutItem *item = _legendLayout->takeAt(0)) {
+        if (QWidget *w = item->widget())
+            w->deleteLater();
+        delete item;
+    }
+
+    auto addRow = [this](const QColor &swatch, const QString &text, bool bold = false) {
+        QWidget *row = new QWidget(_legendDialog);
+        QHBoxLayout *hl = new QHBoxLayout(row);
+        hl->setContentsMargins(0, 0, 0, 0);
+        hl->setSpacing(10);
+        if (swatch.isValid()) {
+            QLabel *box = new QLabel(row);
+            QPixmap pm(16, 16);
+            pm.fill(swatch);
+            box->setPixmap(pm);
+            box->setFixedSize(16, 16);
+            hl->addWidget(box);
+        }
+        QLabel *lbl = new QLabel(text, row);
+        if (bold)
+            lbl->setStyleSheet("font-weight: bold; font-size: 14px;");
+        hl->addWidget(lbl, 1);
+        _legendLayout->addWidget(row);
+    };
+
+    bool bySpeed = (_colourConfig.mode == TrackColourMode::BySpeed);
+    bool bySlope = (_colourConfig.mode == TrackColourMode::BySlope);
+
+    if (!bySpeed && !bySlope) {
+        addRow(QColor(), "Active Mode: " +
+               QString(_colourConfig.mode == TrackColourMode::ByActivityType
+                           ? "By Activity Type"
+                           : "One Colour per Track (Automatic)"),
+               true);
+        addRow(QColor(), "Switch Colouring mode to By Speed or By Slope to inspect percentile/value bands.");
+        return;
+    }
+
+    QString unit = bySpeed ? "km/h" : "%";
+    addRow(QColor(), bySpeed ? "Speed Legend" : "Slope / Grade Legend", true);
+
+    const QVector<QColor> &bands = TrackColourEngine::sixBandPalette();
+
+    if (_colourConfig.scaleMode == MetricScaleMode::CollectionPercentiles) {
+        if (_lastPercentiles.sampleCount == 0) {
+            addRow(QColor(), "(Load track files to compute collection percentiles)");
+        } else {
+            addRow(QColor(), QString("(Collection percentiles across %1 GPS samples)")
+                                 .arg(_lastPercentiles.sampleCount));
+            const auto fmt = [&](double v) { return QString::number(v, 'f', 1); };
+            addRow(bands[0], QString("< P10 (< %1 %2)").arg(fmt(_lastPercentiles.p10), unit));
+            addRow(bands[1], QString("P10-P25 (%1-%2 %3)").arg(fmt(_lastPercentiles.p10), fmt(_lastPercentiles.p25), unit));
+            addRow(bands[2], QString("P25-P50 (%1-%2 %3)").arg(fmt(_lastPercentiles.p25), fmt(_lastPercentiles.p50), unit));
+            addRow(bands[3], QString("P50-P75 (%1-%2 %3)").arg(fmt(_lastPercentiles.p50), fmt(_lastPercentiles.p75), unit));
+            addRow(bands[4], QString("P75-P90 (%1-%2 %3)").arg(fmt(_lastPercentiles.p75), fmt(_lastPercentiles.p90), unit));
+            addRow(bands[5], QString("> P90 (> %1 %2)").arg(fmt(_lastPercentiles.p90), unit));
+        }
+    } else {
+        double lo = bySpeed ? _colourConfig.minSpeedKmh : _colourConfig.minSlopePct;
+        double hi = bySpeed ? _colourConfig.maxSpeedKmh : _colourConfig.maxSlopePct;
+        addRow(QColor(), QString("(Absolute range: %1 to %2 %3)")
+                             .arg(lo, 0, 'f', 1)
+                             .arg(hi, 0, 'f', 1)
+                             .arg(unit));
+        double step = (hi - lo) / bands.size();
+        for (int i = 0; i < bands.size(); ++i) {
+            double a = lo + i * step;
+            double b = lo + (i + 1) * step;
+            addRow(bands[i], QString("%1 - %2 %3")
+                                 .arg(a, 0, 'f', 1)
+                                 .arg(b, 0, 'f', 1)
+                                 .arg(unit));
+        }
+    }
+    addRow(TrackColourEngine::unknownDataColour(), "Unknown / No data");
+}
+
+void
+MainWindow::slotCentreOnToronto()
+{
+    _glWidget->frameLonLatBox(LonLatBox(-79.485, 43.715, -79.295, 43.625));
+}
+
+void
 MainWindow::_setupShortcuts()
 {
-    // Application-wide shortcuts
-    // toggle play
     _playPauseShortcut = new QShortcut(QKeySequence(Qt::Key_Space),
                                        _playbackWidget);
     _playPauseShortcut->setContext(Qt::ApplicationShortcut);
     connect(_playPauseShortcut, SIGNAL(activated()),
             _glWidget, SLOT(slotTogglePlayPause()));
-    // play
+
     _playShortcut = new QShortcut(QKeySequence(Qt::Key_L), _playbackWidget);
     _playShortcut->setContext(Qt::ApplicationShortcut);
     connect(_playShortcut, SIGNAL(activated()),
             _glWidget, SLOT(slotPlay()));
-    // play in reverse
+
     _playReverseShortcut = new QShortcut(QKeySequence(Qt::Key_J),
                                          _playbackWidget);
     _playReverseShortcut->setContext(Qt::ApplicationShortcut);
     connect(_playReverseShortcut, SIGNAL(activated()),
             _glWidget, SLOT(slotReverse()));
-    // pause
+
     _pauseShortcut = new QShortcut(QKeySequence(Qt::Key_K),
                                    _playbackWidget);
     _pauseShortcut->setContext(Qt::ApplicationShortcut);
     connect(_pauseShortcut, SIGNAL(activated()),
             _glWidget, SLOT(slotPause()));
-    // add layer
-    _addLayerShortcut = new QShortcut(QKeySequence(Qt::CTRL + Qt::Key_A),
+
+    _addLayerShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_A),
                                       _playbackWidget);
     _addLayerShortcut->setContext(Qt::ApplicationShortcut);
     connect(_addLayerShortcut, SIGNAL(activated()),
             _addLayerAction, SLOT(trigger()));
-    // save map
-    _saveMapShortcut = new QShortcut(QKeySequence(Qt::CTRL + Qt::Key_S),
+
+    _saveMapShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_S),
                                      _playbackWidget);
     _saveMapShortcut->setContext(Qt::ApplicationShortcut);
     connect(_saveMapShortcut, SIGNAL(activated()),
             _saveMapFileAction, SLOT(trigger()));
-    // open map
-    _openMapShortcut = new QShortcut(QKeySequence(Qt::CTRL + Qt::Key_O),
+
+    _openMapShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_O),
                                      _playbackWidget);
     _openMapShortcut->setContext(Qt::ApplicationShortcut);
     connect(_openMapShortcut, SIGNAL(activated()),
             _openMapFileAction, SLOT(trigger()));
-    // new map
-    _newMapShortcut = new QShortcut(QKeySequence(Qt::CTRL + Qt::Key_N),
+
+    _newMapShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_N),
                                     _playbackWidget);
     _newMapShortcut->setContext(Qt::ApplicationShortcut);
     connect(_newMapShortcut, SIGNAL(activated()),
@@ -531,10 +1064,6 @@ MainWindow::loadMapFile(const QString &path)
     if (!tracks.empty()) {
         addLayersFromTracks(_fileIO->getFilename(), tracks);
     } else if (_fileIO->isLegacyMapFile()) {
-        /* Legacy map files don't contain actual tracks, but they yield paths
-         * to a bunch of track files (.FIT, .GPX) etc . . . that we have to
-         * load ourselves.
-         */
         QString trackFile;
         foreach(trackFile, _fileIO->getTrackFiles()) {
             loadTrackFile(trackFile);
@@ -544,6 +1073,7 @@ MainWindow::loadMapFile(const QString &path)
     if (mapViewArea.valid()) {
         _glWidget->frameLonLatBox(mapViewArea);
     }
+    _scheduleRecolour();
     return true;
 }
 
@@ -557,13 +1087,14 @@ MainWindow::addLayersFromTracks(const QString &path, QList<Track*> &tracks)
     foreach(thisTrack, tracks) {
         TrackLayer *thisLayer = new TrackLayer(thisTrack);
         applyTrackStyleRule(rules, thisLayer);
-        // See if the layer came from an explicitly-added path
         if (!_lastLayerPathAdded.isEmpty() &&
             thisLayer->sourceFilePath() == _lastLayerPathAdded)
             _numPendingLayers++;
         trackLayers.append(thisLayer);
     }
-    return _glWidget->getMap()->addLayers(trackLayers);
+    QList<LayerPtr> added = _glWidget->getMap()->addLayers(trackLayers);
+    _scheduleRecolour();
+    return added;
 }
 
 bool
@@ -591,6 +1122,7 @@ MainWindow::removeLayers(const QList<LayerId> &layerIds)
 {
     _glWidget->getMap()->removeLayers(layerIds);
     _layerListWidget->removeLayers(layerIds);
+    _scheduleRecolour();
     deferredUpdate();
 }
 
@@ -602,9 +1134,10 @@ MainWindow::clearMap()
     _layerListWidget->clear();
     _layerListWidget->setWindowTitle("Layers");
     _loadBaseMap();
-    _playbackWidget->setTimeSliderMaximum(1800); /* 30 minutes */
+    _playbackWidget->setTimeSliderMaximum(1800);
     _glWidget->update();
     _undoStack->clear();
+    _updateLegendDialog();
 }
 
 void
@@ -694,8 +1227,6 @@ MainWindow::restoreSettings()
     _settings->restoreWidgetState(_glWidget);
     _settings->restoreWidgetState(_playbackWidget);
     _settings->restoreWidgetState(_layerListWidget);
-    // addPathToRecentMenu adds paths at the beginning of the menu, so
-    // we need to add the paths in reverse
     const QStringList mapPaths = _settings->getRecentMapFiles();
     for (auto i = mapPaths.rbegin(); i != mapPaths.rend(); i++) {
         _addPathToRecentMenu(_recentMapsMenu, *i);
@@ -707,7 +1238,7 @@ MainWindow::restoreSettings()
 }
 
 void
-MainWindow::applyTrackStyleRule(const TrackStyleRules &rules,TrackLayer *layer)
+MainWindow::applyTrackStyleRule(const TrackStyleRules &rules, TrackLayer *layer)
 {
     TrackStyleRule rule = rules.getStyleForTrackType(layer->sport());
     layer->setTrackColor(ColorA(rule.color.redF(),
@@ -725,7 +1256,7 @@ MainWindow::applyTrackStyleRules(const TrackStyleRules &rules)
         if (trk)
             applyTrackStyleRule(rules, trk.get());
     }
-    _glWidget->update();
+    slotReapplyTrackColouring();
 }
 
 void
@@ -757,7 +1288,6 @@ MainWindow::slotOpenMapFile()
     if (!confirmAbandonMap())
         return false;
     QString path = QFileDialog::getOpenFileName(this, "Select map file");
-    /* pump the event loop once to let the dialog disappear */
     qApp->processEvents(QEventLoop::ExcludeUserInputEvents);
     return slotOpenMapFile(path);
 }
@@ -807,13 +1337,11 @@ MainWindow::_addPathToRecentMenu(QMenu *theMenu, const QString &path)
     QFileInfo thisFile(path);
     QList<QAction*> recents = theMenu->actions();
     QAction *action;
-    QAction *recentSep = NULL;
     QAction *last = NULL;
     foreach(action, recents) {
         if (action->data().toString() == path) {
             return;
         } else if (action->isSeparator()) {
-            recentSep = action;
             break;
         } else {
             last = action;
@@ -843,7 +1371,7 @@ MainWindow::slotAddLayers()
 {
     QStringList paths = QFileDialog::getOpenFileNames(this,
                                         "Select track files (.gpx, .tcx, .fit)",
-                                        QString() /*dir*/,
+                                        QString(),
                                         "Tracklogs (*.gpx *.tcx *.fit)");
     if (!paths.isEmpty()) {
         QString path;
@@ -859,8 +1387,6 @@ MainWindow::slotAddLayers(const QStringList &paths)
 {
     QUndoCommand *cmd = new AddLayersCommand(this, paths);
     _undoStack->push(cmd);
-    /* remember the last layer path explicitly added because we'll
-     frame up all tracks in it when the map is ready */
     if (!paths.empty())
         _lastLayerPathAdded = paths.last();
 }
@@ -872,7 +1398,6 @@ MainWindow::slotRemoveLayers(const QList<LayerId> &layerIds)
     foreach(theId, layerIds) {
         LayerPtr theLayer = getLayerPtr(theId);
         if (!theLayer) {
-            // Layer doesn't exist anymore . . .
             return;
         } else if (!std::dynamic_pointer_cast<TrackLayer>(theLayer)) {
             QString msg = QString("Cannot remove layer '%1' because it "
@@ -918,9 +1443,6 @@ MainWindow::slotLayerAdded(LayerId layerId)
             _layersToFrame.append(layer->id());
     }
 
-    /* If the user explicitly added a path and the map is done projecting,
-       frame all the layers that came from that path.
-     */
     if (_settings->getFrameLastAddedLayer() &&
         !_layersToFrame.empty() && _layersToFrame.length() == _numPendingLayers)
     {
@@ -934,11 +1456,10 @@ MainWindow::slotLayerAdded(LayerId layerId)
     const char* es = (layerCount == 1) ? "" : "s";
     QString layerCountStr = QString("%1 Layer%2").arg(layerCount).arg(es);
     _layerListWidget->setWindowTitle(layerCountStr);
-    /* Defer redrawing the map in case we're going to get more added layers
-     * (we're loading a large map file, for example).
-     */
-    if (_glWidget->getMap()->ready())
+    if (_glWidget->getMap()->ready()) {
+        _scheduleRecolour();
         deferredUpdate();
+    }
 }
 
 void
@@ -1022,6 +1543,7 @@ MainWindow::slotTrackFileLoaded(DeferredLoadRequest *request)
         _pendingTrackLoadRequests[request]->layers = layers;
         _pendingTrackLoadRequests[request]->status.store(request->status);
     }
+    _scheduleRecolour();
 }
 
 void
