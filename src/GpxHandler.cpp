@@ -1,118 +1,137 @@
 #include "GpxHandler.h"
+#include <time.h>
 
-#include <QDateTime>
 #include <QtDebug>
+#include <QXmlStreamReader>
+
+#include "Util.h"
 
 GpxHandler::GpxHandler(QList<Track*> *tracks) :
     _tracks(tracks),
     _trkSegCount(0),
     _markSegmentBreak(false),
-    _metTrackTag(false),
-    _metTrackSegTag(false),
-    _metTrackPtTag(false),
     _currentTrack(NULL),
-    _currentTrackPt(NULL)
+    _depth(0),
+    _inPoint(false),
+    _foundLat(false),
+    _foundLon(false),
+    _foundTime(false)
 {
 }
 
 bool
-GpxHandler::startElement(const QString & /* namespaceURI */,
-                         const QString & /* localName */,
-                         const QString &qName,
-                         const QXmlAttributes &attributes)
+GpxHandler::parse(QFile *gpxFile)
 {
-    if (!_metTrackTag && qName != "trk") {
-        _currentText.clear();
-        return true;
-    }
+    QXmlStreamReader xml(gpxFile);
 
-    if (qName == "trk") {
-        _metTrackTag = true;
-        _currentTrack = new Track();
-        _trkSegCount = 0;
-        _markSegmentBreak = false;
-    } else if (qName == "trkseg") {
-        _metTrackSegTag = true;
-        if (_trkSegCount > 0)
-            _markSegmentBreak = true;
-        ++_trkSegCount;
-    } else if (qName == "trkpt") {
-        double lat = attributes.value("lat").toDouble();
-        double lon = attributes.value("lon").toDouble();
-        _currentTrackPt = new TrackPoint(LonLat(lon, lat), 0);
-        _currentTrackPt->segmentBreak = _markSegmentBreak;
-        _markSegmentBreak = false;
-        _metTrackPtTag = true;
-    }
+    while (!xml.atEnd() && !xml.hasError()) {
+        xml.readNext();
+        QString name = xml.name().toString();
+        if (xml.isStartElement()) {
+            if (name == "trk") {
+                if (_depth != 0) {
+                    qWarning() << "Nested tracks at line " << xml.lineNumber()
+                               << " column " << xml.columnNumber();
+                }
+                _currentTrack = new Track();
+                _currentTrack->sport = "Unknown (gpx)";
+                _tracks->append(_currentTrack);
+                _trkSegCount = 0;
+                _markSegmentBreak = false;
+            } else if (name == "name" && _currentTrack && !_inPoint) {
+                _currentTrack->name = xml.readElementText();
+            } else if (name == "type" && _currentTrack && !_inPoint) {
+                QString sportText = xml.readElementText().trimmed();
+                if (!sportText.isEmpty())
+                    _currentTrack->sport = sportText;
+            } else if (name == "trkseg") {
+                _depth += 1;
+                if (_trkSegCount > 0)
+                    _markSegmentBreak = true;
+                ++_trkSegCount;
+            } else if (name == "trkpt") {
+                _depth += 1;
+                _currentPoint = TrackPoint();
+                _currentPoint.segmentBreak = _markSegmentBreak;
+                _markSegmentBreak = false;
+                _foundLat = false;
+                _foundLon = false;
+                _foundTime = false;
+                _inPoint = true;
+                bool ok = false;
+                QXmlStreamAttributes attrs = xml.attributes();
+                if (attrs.hasAttribute("lat")) {
+                    QString lat = attrs.value("lat").toString();
+                    _currentPoint.pos.y = lat.toDouble(&ok);
+                    if (ok) {
+                        _foundLat = true;
+                    } else {
+                        qWarning() << "Invalid trk element latitude: '"
+                                   << lat << "' at line " << xml.lineNumber()
+                                   << " column " << xml.columnNumber();
+                    }
+                } else {
+                    qWarning() << "trk element at line " << xml.lineNumber()
+                               << " column " << xml.columnNumber()
+                               << " was missing a latitude attribute";
+                }
 
-    _currentText.clear();
-    return true;
-}
-
-bool
-GpxHandler::endElement(const QString & /* namespaceURI */,
-                       const QString & /* localName */,
-                       const QString &qName)
-{
-    if (qName == "trk") {
-        if (_currentTrack && !_currentTrack->points.empty()) {
-            _tracks->append(_currentTrack);
-        } else {
-            delete _currentTrack;
+                if (attrs.hasAttribute("lon")) {
+                    QString lon = attrs.value("lon").toString();
+                    _currentPoint.pos.x = lon.toDouble(&ok);
+                    if (ok) {
+                        _foundLon = true;
+                    } else {
+                        qWarning() << "Invalid trk element longitude: '"
+                                   << lon << "' at line " << xml.lineNumber()
+                                   << " column " << xml.columnNumber();
+                    }
+                } else {
+                    qWarning() << "trk element at line " << xml.lineNumber()
+                               << " column " << xml.columnNumber()
+                               << " was missing a longitude attribute";
+                }
+            } else if (name == "time") {
+                if (_inPoint) {
+                    QByteArray theTime = xml.readElementText().toLocal8Bit();
+                    _currentPoint.time = Util::parseTime(theTime.constData());
+                    _foundTime = true;
+                }
+            } else if (name == "ele") {
+                if (_inPoint) {
+                    bool ok = false;
+                    double eleVal = xml.readElementText().trimmed().toDouble(&ok);
+                    if (ok) {
+                        _currentPoint.ele = eleVal;
+                        _currentPoint.hasEle = true;
+                    }
+                }
+            }
+        } else if (xml.isEndElement()) {
+            if (name == "trk") {
+                _depth -= 1;
+                _currentTrack = NULL;
+            } else if (name == "trkseg") {
+                _depth -= 1;
+            } else if (name == "trkpt") {
+                _depth -= 1;
+                if (_currentTrack && _inPoint && _foundLat && _foundLon
+                    && _foundTime)
+                {
+                    /* push a copy of our point into the list */
+                    _currentTrack->points.push_back(TrackPoint(_currentPoint));
+                }
+                _inPoint = false;
+            }
         }
-        _currentTrack = NULL;
-        _metTrackTag = false;
-    } else if (qName == "trkseg") {
-        _metTrackSegTag = false;
-    } else if (qName == "trkpt") {
-        if (_currentTrack && _currentTrackPt) {
-            _currentTrack->points.append(*_currentTrackPt);
-        }
-        delete _currentTrackPt;
-        _currentTrackPt = NULL;
-        _metTrackPtTag = false;
-    } else if (qName == "name" && _metTrackTag && !_metTrackSegTag) {
-        if (_currentTrack)
-            _currentTrack->name = _currentText.trimmed();
-    } else if (qName == "type" && _metTrackTag && !_metTrackSegTag) {
-        if (_currentTrack)
-            _currentTrack->sport = _currentText.trimmed();
-    } else if (qName == "time" && _metTrackPtTag && _currentTrackPt) {
-        QDateTime dt = QDateTime::fromString(_currentText.trimmed(), Qt::ISODate);
-        if (!dt.isValid())
-            dt = QDateTime::fromString(_currentText.trimmed(), Qt::ISODateWithMs);
-        _currentTrackPt->time = dt.toSecsSinceEpoch();
-    } else if (qName == "ele" && _metTrackPtTag && _currentTrackPt) {
-        bool ok = false;
-        double val = _currentText.trimmed().toDouble(&ok);
-        if (ok) {
-            _currentTrackPt->ele = val;
-            _currentTrackPt->hasEle = true;
-        }
     }
-
+    if (xml.hasError()) {
+        _error = QString("Got an error at line %0 column %1: '%2'")
+                     .arg(xml.lineNumber())
+                     .arg(xml.columnNumber())
+                     .arg(xml.errorString());
+        qWarning() << _error;
+        return false;
+    }
     return true;
-}
-
-bool
-GpxHandler::characters(const QString &str)
-{
-    _currentText += str;
-    return true;
-}
-
-bool
-GpxHandler::fatalError(const QXmlParseException &exception)
-{
-    _errorStr = QString("Parse error at line %1, column %2:\n%3")
-        .arg(exception.lineNumber())
-        .arg(exception.columnNumber())
-        .arg(exception.message());
-    return false;
-}
-
-QString
-GpxHandler::errorString() const
-{
-    return _errorStr;
 }
