@@ -1,13 +1,20 @@
 #ifndef TYPES_H
 #define TYPES_H
 
+#include <QColor>
 #include <QDateTime>
 #include <QList>
+#include <QMap>
 #include <QString>
+#include <QVector>
 
 #include <glm/glm.hpp>
 
+#include <set>
 #include <time.h>
+
+typedef unsigned int uint;
+typedef unsigned int LayerId;
 
 typedef glm::dvec2 Vec2d;
 typedef glm::vec2 Vec2f;
@@ -17,6 +24,13 @@ typedef glm::vec4 ColorA;
 
 typedef Vec2d LonLat;
 typedef Vec2d MapPoint;
+
+typedef std::set<uint> PassMap;
+
+enum {
+    PassLayer_Background = 0,
+    PassLayer_Track = 100
+};
 
 struct TrackPoint
 {
@@ -43,11 +57,6 @@ struct Track
     QString sport;
     QString filePath;
     QList<TrackPoint> points;
-};
-
-enum {
-    PassLayer_Background = 0,
-    PassLayer_Track = 100
 };
 
 #endif
