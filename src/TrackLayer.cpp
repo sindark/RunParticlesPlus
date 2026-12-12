@@ -14,32 +14,31 @@
 #include "GLUtil.h"
 #include "Util.h"
 
-const ColorA SelectedColor = ColorA(1., 1., 1., 1.);
+const ColorA SelectedColor = ColorA(1.f, 1.f, 1.f, 1.f);
 
 TrackLayer::TrackLayer(Track *track) : Layer(),
     _track(track),
+    _positionOffset(0., 0.),
     _isSetup(false),
     _projected(false),
     _shader(new QOpenGLShaderProgram),
-    _particleShader(new QOpenGLShaderProgram),
-    _trackColor(1., 1., 1., 1.),
-    _trackWidth(3.0),
+    _duration(0),
+    _trackColor(1.f, 1.f, 1.f, 1.f),
+    _trackWidth(3),
     _colourConfig(TrackColourConfig::load()),
     _rawMetricsComputed(false),
     _pointDataDirty(false)
 {
     if (_track && !_track->points.isEmpty()) {
         _startTime = QDateTime::fromSecsSinceEpoch(_track->points.first().time);
-        _endTime = QDateTime::fromSecsSinceEpoch(_track->points.last().time);
+        time_t span = _track->points.last().time - _track->points.first().time;
+        _duration = (span > 0) ? (unsigned int)(span) : 0;
     }
-    _color = QColor::fromRgbF(_trackColor.r, _trackColor.g,
-                              _trackColor.b, _trackColor.a);
 }
 
 TrackLayer::~TrackLayer()
 {
     delete _shader;
-    delete _particleShader;
     delete _track;
 }
 
@@ -81,7 +80,7 @@ QString
 TrackLayer::sourceFilePath() const
 {
     if (_track)
-        return _track->filePath;
+        return _track->sourceFilePath;
     return QString();
 }
 
@@ -91,25 +90,32 @@ TrackLayer::startTime() const
     return _startTime;
 }
 
-QDateTime
-TrackLayer::endTime() const
+unsigned int
+TrackLayer::duration() const
 {
-    return _endTime;
+    return _duration;
 }
 
 PassMap
 TrackLayer::passes() const
 {
     PassMap passes;
-    passes.insert(Pass_Track);
+    passes.insert(Pass_UnselectedPath);
+    passes.insert(Pass_SelectedPath);
     passes.insert(Pass_Particles);
     return passes;
 }
 
 bool
-TrackLayer::isProjected() const
+TrackLayer::ephemeral() const
 {
-    return _projected;
+    return false;
+}
+
+bool
+TrackLayer::userEditable() const
+{
+    return true;
 }
 
 const RawTrackMetrics&
@@ -147,28 +153,31 @@ TrackLayer::project(const Projection &projection)
         return;
     }
 
-    _bbox = BoundingBox();
+    _bounds = BoundingBox();
     _path_hi.clear();
     _path_md.clear();
     _path_lo.clear();
     _path_xlo.clear();
 
     time_t startTime = _track->points.first().time;
+    _positionOffset = projection.toProjection(_track->points.first().pos);
     MapPoint lastPt(std::numeric_limits<double>::infinity(),
                     std::numeric_limits<double>::infinity());
 
     for (const TrackPoint &pt : _track->points) {
-        PathPoint newPt;
-        newPt.pos = projection.toProjection(pt.pos);
-        newPt.time = float(pt.time - startTime);
-        _bbox.expandToInclude(newPt.pos);
-        if (glm::length(newPt.pos - lastPt) < 4.)
+        MapPoint worldPt = projection.toProjection(pt.pos);
+        _bounds.expandToInclude(worldPt);
+        MapPoint relPt = worldPt - _positionOffset;
+        if (glm::length(relPt - lastPt) < 4.)
             continue;
-        lastPt = newPt.pos;
+        lastPt = relPt;
+        PathPoint newPt;
+        newPt.pos = relPt;
+        newPt.time = float(pt.time - startTime);
         _path_hi.push_back(newPt);
     }
 
-_path_md = PathUtil::DouglasPeucker(_path_hi, 10.);
+    _path_md = PathUtil::DouglasPeucker(_path_hi, 10.);
     _path_lo = PathUtil::DouglasPeucker(_path_md, 50.);
     _path_xlo = PathUtil::DouglasPeucker(_path_lo, 200.);
     _pointDataDirty = true;
@@ -189,21 +198,24 @@ TrackLayer::draw(uint pass, const ViewCtx &viewCtx, const TimeCtx &timeCtx)
         _pointDataDirty = false;
     }
 
-    if (pass == Pass_Track) {
+    bool selected = viewCtx.isSelected(id());
+
+    if ((pass == Pass_UnselectedPath && !selected) ||
+        (pass == Pass_SelectedPath && selected))
+    {
         QOpenGLFunctions_4_1_Core *f = GLUtil::gl();
         f->glEnable(GL_BLEND);
         f->glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 
         _shader->bind();
-        bool selected = viewCtx.isSelected(id());
         ColorA col = selected ? SelectedColor : _trackColor;
-        float thickness = selected ? _trackWidth * 2.0f : _trackWidth;
+        float thickness = selected ? float(_trackWidth * 2) : float(_trackWidth);
         bool usePointColor = !selected &&
             (_colourConfig.mode == TrackColourMode::BySpeed ||
              _colourConfig.mode == TrackColourMode::BySlope);
 
         QMatrix4x4 mvp = viewCtx.getProjection();
-        MapPoint w2c = viewCtx.getWorldToCamera();
+        MapPoint w2c = viewCtx.getWorldToCamera() + _positionOffset;
         mvp.translate(float(w2c.x), float(w2c.y), 0.f);
 
         _shader->setUniformValue("mvp", mvp);
@@ -213,9 +225,10 @@ TrackLayer::draw(uint pass, const ViewCtx &viewCtx, const TimeCtx &timeCtx)
         _shader->setUniformValue("THICKNESS", thickness);
         _shader->setUniformValue("MITER_LIMIT", 0.5f);
         _shader->setUniformValue("WIN_SCALE",
-                                 QVector2D(viewCtx.getWindowWidth(),
-                                           viewCtx.getWindowHeight()));
-        _shader->setUniformValue("TIME_SECONDS", float(timeCtx.getTime()));
+                                 QVector2D(viewCtx.getViewportWidth(),
+                                           viewCtx.getViewportHeight()));
+        _shader->setUniformValue("TIME_SECONDS",
+                                 float(timeCtx.getMapSeconds()));
         _shader->setUniformValue("uGapFilterEnabled",
                                  _colourConfig.gapFilterEnabled ? 1 : 0);
         _shader->setUniformValue("uGapThresholdMeters",
@@ -230,10 +243,9 @@ TrackLayer::draw(uint pass, const ViewCtx &viewCtx, const TimeCtx &timeCtx)
         else if (res > 8.)
             mesh = &_vboMd;
 
-        if (mesh->numIndices > 0) {
+        if (mesh->numVerts > 0) {
             mesh->vao.bind();
-            f->glDrawElements(GL_LINES_ADJACENCY, mesh->numIndices,
-                              GL_UNSIGNED_INT, nullptr);
+            f->glDrawArrays(GL_LINE_STRIP_ADJACENCY, 0, mesh->numVerts);
             mesh->vao.release();
         }
         _shader->release();
@@ -245,48 +257,39 @@ TrackLayer::draw(uint pass, const ViewCtx &viewCtx, const TimeCtx &timeCtx)
 BoundingBox
 TrackLayer::getBoundingBox() const
 {
-    return _bbox;
+    return _bounds;
 }
 
 MapPoint
 TrackLayer::position() const
 {
-    if (_path_hi.empty())
-        return MapPoint(0., 0.);
-    return _path_hi.front().pos;
+    return _positionOffset;
 }
 
-QColor
-TrackLayer::color() const
-{
-    return _color;
-}
-
-void
-TrackLayer::setTrackColor(const ColorA &color)
-{
-    _trackColor = color;
-    _color = QColor::fromRgbF(color.r, color.g, color.b, color.a);
-    emit layerUpdated();
-}
-
-ColorA
+const ColorA&
 TrackLayer::getTrackColor() const
 {
     return _trackColor;
 }
 
 void
-TrackLayer::setTrackWidth(float width)
+TrackLayer::setTrackColor(const ColorA &color)
 {
-    _trackWidth = width;
+    _trackColor = color;
     emit layerUpdated();
 }
 
-float
+unsigned int
 TrackLayer::getTrackWidth() const
 {
     return _trackWidth;
+}
+
+void
+TrackLayer::setTrackWidth(unsigned int width)
+{
+    _trackWidth = width;
+    emit layerUpdated();
 }
 
 const Track*
@@ -303,11 +306,6 @@ TrackLayer::_setup()
     Util::loadGLSLShader(QOpenGLShader::Fragment, ":track1.frag", _shader);
     if (!_shader->link())
         qWarning() << "Failed to link track shader:" << _shader->log();
-
-    Util::loadGLSLShader(QOpenGLShader::Vertex, ":flat.vert", _particleShader);
-    Util::loadGLSLShader(QOpenGLShader::Fragment, ":flat.frag", _particleShader);
-    if (!_particleShader->link())
-        qWarning() << "Failed to link particle shader:" << _particleShader->log();
 
     _makeVbo(_path_hi, _vboHi);
     _makeVbo(_path_md, _vboMd);
@@ -326,14 +324,15 @@ TrackLayer::_buildPointData(const Path &path)
         return out;
 
     const RawTrackMetrics &m = rawMetrics();
-    const int nRaw = m.relTime.size();
-    out.reserve(int(path.size()));
+    const int nRaw = int(m.relTime.size());
+    out.reserve(int(path.size()) + 2);
 
     bool bySpeed = (_colourConfig.mode == TrackColourMode::BySpeed);
     bool bySlope = (_colourConfig.mode == TrackColourMode::BySlope);
 
     int prevRawIdx = 0;
-    for (size_t i = 0; i < path.size(); ++i) {
+    const int nPath = int(path.size());
+    for (int i = 0; i < nPath; ++i) {
         float t = path[i].time;
         int rawIdx = 0;
         if (nRaw > 0) {
@@ -359,7 +358,8 @@ TrackLayer::_buildPointData(const Path &path)
         }
         prevRawIdx = rawIdx;
 
-        QColor col = _color;
+        QColor col = QColor::fromRgbF(_trackColor.r, _trackColor.g,
+                                      _trackColor.b, _trackColor.a);
         if (nRaw > 0 && (bySpeed || bySlope)) {
             double val = bySpeed ? double(m.speedKmh[rawIdx])
                                  : double(m.slopePct[rawIdx]);
@@ -368,10 +368,19 @@ TrackLayer::_buildPointData(const Path &path)
                 val, valid, _colourConfig, _percentiles, bySpeed);
         }
 
-        out.append(QVector4D(float(col.redF()),
-                             float(col.greenF()),
-                             float(col.blueF()),
-                             maxStepMeters));
+        QVector4D item(float(col.redF()),
+                       float(col.greenF()),
+                       float(col.blueF()),
+                       maxStepMeters);
+        if (i == 0) {
+            // Start adjacency sentinel
+            out.append(QVector4D(item.x(), item.y(), item.z(), 0.0f));
+        }
+        out.append(item);
+        if (i == nPath - 1) {
+            // End adjacency sentinel
+            out.append(QVector4D(item.x(), item.y(), item.z(), 0.0f));
+        }
     }
 
     return out;
@@ -381,31 +390,23 @@ void
 TrackLayer::_makeVbo(const Path &path, PathMesh &mesh)
 {
     if (path.size() < 2) {
-        mesh.numIndices = 0;
+        mesh.numVerts = 0;
         return;
     }
 
     std::vector<Vec3f> verts;
-    verts.reserve(path.size());
+    verts.reserve(size_t(path.size()) + 2);
+    verts.push_back(Vec3f(float(path.front().pos.x),
+                          float(path.front().pos.y),
+                          path.front().time));
     for (const PathPoint &pt : path)
         verts.push_back(Vec3f(float(pt.pos.x), float(pt.pos.y), pt.time));
+    verts.push_back(Vec3f(float(path.back().pos.x),
+                          float(path.back().pos.y),
+                          path.back().time));
 
     QVector<QVector4D> ptData = _buildPointData(path);
-
-    std::vector<GLuint> indices;
-    const GLuint count = GLuint(path.size());
-    indices.reserve((count - 1) * 4);
-    for (GLuint i = 0; i + 1 < count; ++i) {
-        GLuint i0 = (i == 0) ? 0 : (i - 1);
-        GLuint i1 = i;
-        GLuint i2 = i + 1;
-        GLuint i3 = (i + 2 < count) ? (i + 2) : (count - 1);
-        indices.push_back(i0);
-        indices.push_back(i1);
-        indices.push_back(i2);
-        indices.push_back(i3);
-    }
-    mesh.numIndices = int(indices.size());
+    mesh.numVerts = int(verts.size());
 
     mesh.vao.create();
     mesh.vao.bind();
@@ -421,14 +422,10 @@ TrackLayer::_makeVbo(const Path &path, PathMesh &mesh)
     mesh.pointData.create();
     mesh.pointData.bind();
     mesh.pointData.setUsagePattern(QOpenGLBuffer::DynamicDraw);
-    mesh.pointData.allocate(ptData.constData(), ptData.size() * int(sizeof(QVector4D)));
+    mesh.pointData.allocate(ptData.constData(),
+                            ptData.size() * int(sizeof(QVector4D)));
     f->glEnableVertexAttribArray(1);
     f->glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(QVector4D), nullptr);
-
-    mesh.ebo.create();
-    mesh.ebo.bind();
-    mesh.ebo.setUsagePattern(QOpenGLBuffer::StaticDraw);
-    mesh.ebo.allocate(indices.data(), int(indices.size() * sizeof(GLuint)));
 
     mesh.vao.release();
 }
@@ -493,7 +490,7 @@ TrackLayer::_findTime(const Path &path,
 void
 TrackLayer::_drawParticle(const ViewCtx &viewCtx, const TimeCtx &timeCtx)
 {
-    float t = float(timeCtx.getTime());
+    float t = float(timeCtx.getMapSeconds());
     Path::const_iterator it;
     if (!_findTime(_path_hi, t, &it))
         return;
@@ -507,20 +504,17 @@ TrackLayer::_drawParticle(const ViewCtx &viewCtx, const TimeCtx &timeCtx)
 
     float span = nextIt->time - it->time;
     float frac = (span > 1e-5f) ? std::clamp((t - it->time) / span, 0.0f, 1.0f) : 0.0f;
-    MapPoint pos = glm::mix(it->pos, nextIt->pos, double(frac));
+    MapPoint relPos = glm::mix(it->pos, nextIt->pos, double(frac));
 
-    MapPoint w2c = viewCtx.getWorldToCamera();
+    MapPoint w2c = viewCtx.getWorldToCamera() + _positionOffset + relPos;
     QMatrix4x4 mvp = viewCtx.getProjection();
-    mvp.translate(float(w2c.x + pos.x), float(w2c.y + pos.y), 0.f);
+    mvp.translate(float(w2c.x), float(w2c.y), 0.f);
 
+    bool selected = viewCtx.isSelected(id());
     QVector4D pColor(1.f, 1.f, 1.f, 1.f);
-    if (_colourConfig.mode == TrackColourMode::OneColourPerTrack)
+    if (!selected && _colourConfig.mode == TrackColourMode::OneColourPerTrack)
         pColor = QVector4D(_trackColor.r, _trackColor.g, _trackColor.b, 1.f);
 
-    _particleShader->bind();
-    _particleShader->setUniformValue("mvp", mvp);
-    _particleShader->setUniformValue("uColor", pColor);
-    GLUtil::drawSolidCircle(Vec2f(0.f, 0.f),
-                            float(viewCtx.getResolution() * 4.0), 16);
-    _particleShader->release();
+    float radius = float(viewCtx.getResolution() * (selected ? 8.0 : 5.0));
+    GLUtil::drawCircle(mvp, pColor, radius, true);
 }
