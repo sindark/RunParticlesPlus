@@ -21,7 +21,7 @@ int main(int argc, char **argv)
     QSurfaceFormat::setDefaultFormat(format);
     
     QApplication app(argc, argv);
-    app.setApplicationName("RunParticles");
+    app.setApplicationName("RunParticlesPlus");
     app.setOrganizationDomain("renderfast.com");
     app.setOrganizationName("Renderfast");
     app.setApplicationVersion("1.01");
