@@ -24,7 +24,7 @@ int main(int argc, char **argv)
     app.setApplicationName("RunParticlesPlus");
     app.setOrganizationDomain("renderfast.com");
     app.setOrganizationName("Renderfast");
-    app.setApplicationVersion("1.01");
+    app.setApplicationVersion("0.1.0-alpha");
     
     MainWindow mainWindow;
     
