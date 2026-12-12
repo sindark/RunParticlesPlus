@@ -83,41 +83,4 @@ struct DeferredRequest
     std::atomic<int> status;
 };
 
-struct TrackStyleRule
-{
-    TrackStyleRule() : width(3.0f) {}
-    TrackStyleRule(const QColor &c, float w) : color(c), width(w) {}
-
-    QColor color;
-    float width;
-};
-
-class TrackStyleRules
-{
-public:
-    TrackStyleRules() : _defaultRule(QColor(255, 255, 255), 3.0f) {}
-
-    void setStyleForTrackType(const QString &sport, const TrackStyleRule &rule)
-    {
-        _rules[sport.toLower()] = rule;
-    }
-
-    TrackStyleRule getStyleForTrackType(const QString &sport) const
-    {
-        QString key = sport.toLower();
-        if (_rules.contains(key))
-            return _rules.value(key);
-        return _defaultRule;
-    }
-
-    void setDefaultRule(const TrackStyleRule &rule) { _defaultRule = rule; }
-    TrackStyleRule defaultRule() const { return _defaultRule; }
-
-    QMap<QString, TrackStyleRule> rules() const { return _rules; }
-
-private:
-    QMap<QString, TrackStyleRule> _rules;
-    TrackStyleRule _defaultRule;
-};
-
 #endif
