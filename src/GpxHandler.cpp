@@ -1,116 +1,131 @@
 #include "GpxHandler.h"
-#include <time.h>
 
 #include <QtDebug>
-#include <QXmlStreamReader>
+#include <QFile>
 
-#include "Util.h"
-
-GpxHandler::GpxHandler(QList<Track*> *tracks) :
-_tracks(tracks),
-_currentTrack(NULL),
-_depth(0),
-_inPoint(false),
-_foundLat(false),
-_foundLon(false),
-_foundTime(false)
+GpxHandler::GpxHandler() :
+    _track(NULL)
 {
-    
 }
 
 bool
-GpxHandler::parse(QFile *gpxFile)
+GpxHandler::readFile(const QString &fileName, QList<Track*> &tracks, QString &error)
 {
-    QXmlStreamReader xml(gpxFile);
+    QFile file(fileName);
+    if (!file.open(QFile::ReadOnly | QFile::Text)) {
+        error = QString("Cannot read file %1: %2")
+            .arg(fileName)
+            .arg(file.errorString());
+        return false;
+    }
 
-    while (!xml.atEnd() && !xml.hasError()) {
-        xml.readNext();
-        QString name = xml.name().toString();
-        if (xml.isStartElement()) {
-            if (name == "trk") {
-                if (_depth != 0) {
-                    qWarning() << "Nested tracks at line " << xml.lineNumber()
-                    << " column " << xml.columnNumber();;
-                }
-                _currentTrack = new Track();
-                _currentTrack->sport = "Unknown (gpx)";
-                _tracks->append(_currentTrack);
-            } else if (name == "name" && _currentTrack) {
-                _currentTrack->name = xml.readElementText();
-            } else if (name == "trkseg") {
-                _depth += 1;
-            } else if (name == "trkpt") {
-                _depth += 1;
-                _foundLat = false;
-                _foundLon = false;
-                _inPoint = true;
-                bool ok = false;
-                QXmlStreamAttributes attrs = xml.attributes();
-                if (attrs.hasAttribute("lat")) {
-                    QString lat = attrs.value("lat").toString();
-                    _currentPoint.pos.y = lat.toDouble(&ok);
-                    if (ok) {
-                        _foundLat = true;
-                    } else {
-                        qWarning() << "Invalid trk element latitude: '"
-                        << lat << "' at line " << xml.lineNumber() << " column "
-                        << xml.columnNumber();
-                    }
-                } else {
-                    qWarning() << "trk element at line " << xml.lineNumber() <<
-                    "column " << xml.columnNumber() <<
-                    "was missing a latitude attribute";
-                }
-                
-                if (attrs.hasAttribute("lon")) {
-                    QString lon = attrs.value("lon").toString();
-                    _currentPoint.pos.x = lon.toDouble(&ok);
-                    if (ok) {
-                        _foundLon = true;
-                    } else {
-                        qWarning() << "Invalid trk element longitude: '"
-                        << lon << "' at line " << xml.lineNumber() << " column "
-                        << xml.columnNumber();
-                    }
-                } else {
-                    qWarning() << "trk element at line " << xml.lineNumber() <<
-                    "column " << xml.columnNumber() <<
-                    "was missing a longitude attribute";
-                }
-            } else if (name == "time") {
-                if (_inPoint) {
-                    QByteArray theTime = xml.readElementText().toLocal8Bit();
-                    _currentPoint.time = Util::parseTime(theTime.constData());
-                    _foundTime = true;
-                }
-                    
+    _xml.setDevice(&file);
+
+    bool inTrk = false;
+    bool inTrkSeg = false;
+    bool inTrkPt = false;
+    bool inName = false;
+    bool inTime = false;
+    bool inType = false;
+    bool inEle = false;
+    int trkSegIndex = 0;
+    bool markNextSegmentBreak = false;
+
+    double lon = 0.0, lat = 0.0;
+    double ele = 0.0;
+    bool hasEle = false;
+    time_t time = 0;
+
+    while (!_xml.atEnd()) {
+        _xml.readNext();
+        if (_xml.isStartElement()) {
+            QStringView tagName = _xml.name();
+            if (tagName == QStringLiteral("trk")) {
+                _track = new Track();
+                _track->filePath = fileName;
+                inTrk = true;
+                trkSegIndex = 0;
+                markNextSegmentBreak = false;
+            } else if (tagName == QStringLiteral("trkseg") && inTrk) {
+                inTrkSeg = true;
+                if (trkSegIndex > 0)
+                    markNextSegmentBreak = true;
+                ++trkSegIndex;
+            } else if (tagName == QStringLiteral("trkpt") && inTrkSeg) {
+                QXmlStreamAttributes attrs = _xml.attributes();
+                lat = attrs.value("lat").toDouble();
+                lon = attrs.value("lon").toDouble();
+                ele = 0.0;
+                hasEle = false;
+                time = 0;
+                inTrkPt = true;
+            } else if (tagName == QStringLiteral("name") && inTrk && !inTrkSeg) {
+                inName = true;
+            } else if (tagName == QStringLiteral("time") && inTrkPt) {
+                inTime = true;
+            } else if (tagName == QStringLiteral("type") && inTrk) {
+                inType = true;
+            } else if (tagName == QStringLiteral("ele") && inTrkPt) {
+                inEle = true;
             }
-        } else if (xml.isEndElement()) {
-            if (name == "trk") {
-                _depth -= 1;
-                _currentTrack = NULL;
-            } else if (name == "trkseg") {
-                _depth -= 1;
-            } else if (name == "trkpt") {
-                _depth -= 1;
-                if (_currentTrack && _inPoint && _foundLat && _foundLon
-                    && _foundTime)
-                {
-                    /* push a copy of our point into the list */
-                    _currentTrack->points.push_back(TrackPoint(_currentPoint));
+        } else if (_xml.isEndElement()) {
+            QStringView tagName = _xml.name();
+            if (tagName == QStringLiteral("trk")) {
+                if (!_track->points.empty()) {
+                    tracks.append(_track);
+                } else {
+                    delete _track;
                 }
-                _inPoint = false;
+                _track = NULL;
+                inTrk = false;
+            } else if (tagName == QStringLiteral("trkseg")) {
+                inTrkSeg = false;
+            } else if (tagName == QStringLiteral("trkpt") && inTrkSeg) {
+                TrackPoint pt = hasEle ? TrackPoint(LonLat(lon, lat), time, ele)
+                                       : TrackPoint(LonLat(lon, lat), time);
+                pt.segmentBreak = markNextSegmentBreak;
+                markNextSegmentBreak = false;
+                _track->points.append(pt);
+                inTrkPt = false;
+            } else if (tagName == QStringLiteral("name")) {
+                inName = false;
+            } else if (tagName == QStringLiteral("time")) {
+                inTime = false;
+            } else if (tagName == QStringLiteral("type")) {
+                inType = false;
+            } else if (tagName == QStringLiteral("ele")) {
+                inEle = false;
+            }
+        } else if (_xml.isCharacters()) {
+            QString text = _xml.text().toString().trimmed();
+            if (text.isEmpty())
+                continue;
+            if (inName && _track) {
+                _track->name = text;
+            } else if (inType && _track) {
+                _track->sport = text;
+            } else if (inTime && inTrkPt) {
+                QDateTime dt = QDateTime::fromString(text, Qt::ISODate);
+                if (!dt.isValid())
+                    dt = QDateTime::fromString(text, Qt::ISODateWithMs);
+                time = dt.toSecsSinceEpoch();
+            } else if (inEle && inTrkPt) {
+                bool ok = false;
+                double val = text.toDouble(&ok);
+                if (ok) {
+                    ele = val;
+                    hasEle = true;
+                }
             }
         }
     }
-    if (xml.hasError()) {
-        _error = QString("Got an error at line %0 column %1: '%2'").arg(
-                         xml.lineNumber()).arg(xml.columnNumber())
-                         .arg(xml.errorString());
-        qWarning() << _error;
+
+    if (_xml.hasError()) {
+        error = QString("XML error in %1: %2")
+            .arg(fileName)
+            .arg(_xml.errorString());
         return false;
     }
+
     return true;
 }
-
-
