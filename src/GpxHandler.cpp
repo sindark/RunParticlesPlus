@@ -7,98 +7,90 @@ GpxHandler::GpxHandler(QList<Track*> *tracks) :
     _tracks(tracks),
     _trkSegCount(0),
     _markSegmentBreak(false),
-    _track(NULL),
-    _inTrk(false),
-    _inTrkSeg(false),
-    _inTrkPt(false),
-    _inName(false),
-    _inTime(false),
-    _inType(false),
-    _inEle(false)
+    _metTrackTag(false),
+    _metTrackSegTag(false),
+    _metTrackPtTag(false),
+    _currentTrack(NULL),
+    _currentTrackPt(NULL)
 {
 }
 
 bool
-GpxHandler::startElement(const QString &,
-                         const QString &,
+GpxHandler::startElement(const QString & /* namespaceURI */,
+                         const QString & /* localName */,
                          const QString &qName,
                          const QXmlAttributes &attributes)
 {
+    if (!_metTrackTag && qName != "trk") {
+        _currentText.clear();
+        return true;
+    }
+
     if (qName == "trk") {
-        _track = new Track();
-        _inTrk = true;
+        _metTrackTag = true;
+        _currentTrack = new Track();
         _trkSegCount = 0;
         _markSegmentBreak = false;
-    } else if (qName == "trkseg" && _inTrk) {
-        _inTrkSeg = true;
+    } else if (qName == "trkseg") {
+        _metTrackSegTag = true;
         if (_trkSegCount > 0)
             _markSegmentBreak = true;
         ++_trkSegCount;
-    } else if (qName == "trkpt" && _inTrkSeg) {
-        _inTrkPt = true;
-        _point = TrackPoint();
-        _point.pos.y = attributes.value("lat").toDouble();
-        _point.pos.x = attributes.value("lon").toDouble();
-        _point.segmentBreak = _markSegmentBreak;
+    } else if (qName == "trkpt") {
+        double lat = attributes.value("lat").toDouble();
+        double lon = attributes.value("lon").toDouble();
+        _currentTrackPt = new TrackPoint(LonLat(lon, lat), 0);
+        _currentTrackPt->segmentBreak = _markSegmentBreak;
         _markSegmentBreak = false;
-    } else if (qName == "name" && _inTrk && !_inTrkSeg) {
-        _inName = true;
-        _currentText.clear();
-    } else if (qName == "type" && _inTrk && !_inTrkSeg) {
-        _inType = true;
-        _currentText.clear();
-    } else if (qName == "time" && _inTrkPt) {
-        _inTime = true;
-        _currentText.clear();
-    } else if (qName == "ele" && _inTrkPt) {
-        _inEle = true;
-        _currentText.clear();
+        _metTrackPtTag = true;
     }
+
+    _currentText.clear();
     return true;
 }
 
 bool
-GpxHandler::endElement(const QString &,
-                       const QString &,
+GpxHandler::endElement(const QString & /* namespaceURI */,
+                       const QString & /* localName */,
                        const QString &qName)
 {
     if (qName == "trk") {
-        if (_track && !_track->points.empty()) {
-            _tracks->append(_track);
+        if (_currentTrack && !_currentTrack->points.empty()) {
+            _tracks->append(_currentTrack);
         } else {
-            delete _track;
+            delete _currentTrack;
         }
-        _track = NULL;
-        _inTrk = false;
+        _currentTrack = NULL;
+        _metTrackTag = false;
     } else if (qName == "trkseg") {
-        _inTrkSeg = false;
-    } else if (qName == "trkpt" && _inTrkPt) {
-        if (_track)
-            _track->points.append(_point);
-        _inTrkPt = false;
-    } else if (qName == "name" && _inName) {
-        if (_track)
-            _track->name = _currentText.trimmed();
-        _inName = false;
-    } else if (qName == "type" && _inType) {
-        if (_track)
-            _track->sport = _currentText.trimmed();
-        _inType = false;
-    } else if (qName == "time" && _inTime) {
+        _metTrackSegTag = false;
+    } else if (qName == "trkpt") {
+        if (_currentTrack && _currentTrackPt) {
+            _currentTrack->points.append(*_currentTrackPt);
+        }
+        delete _currentTrackPt;
+        _currentTrackPt = NULL;
+        _metTrackPtTag = false;
+    } else if (qName == "name" && _metTrackTag && !_metTrackSegTag) {
+        if (_currentTrack)
+            _currentTrack->name = _currentText.trimmed();
+    } else if (qName == "type" && _metTrackTag && !_metTrackSegTag) {
+        if (_currentTrack)
+            _currentTrack->sport = _currentText.trimmed();
+    } else if (qName == "time" && _metTrackPtTag && _currentTrackPt) {
         QDateTime dt = QDateTime::fromString(_currentText.trimmed(), Qt::ISODate);
         if (!dt.isValid())
             dt = QDateTime::fromString(_currentText.trimmed(), Qt::ISODateWithMs);
-        _point.time = dt.toSecsSinceEpoch();
-        _inTime = false;
-    } else if (qName == "ele" && _inEle) {
+        _currentTrackPt->time = dt.toSecsSinceEpoch();
+    } else if (qName == "ele" && _metTrackPtTag && _currentTrackPt) {
         bool ok = false;
         double val = _currentText.trimmed().toDouble(&ok);
         if (ok) {
-            _point.ele = val;
-            _point.hasEle = true;
+            _currentTrackPt->ele = val;
+            _currentTrackPt->hasEle = true;
         }
-        _inEle = false;
     }
+
     return true;
 }
 
