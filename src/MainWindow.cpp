@@ -551,8 +551,6 @@ MainWindow::_applyBasemapSettings(bool ensureVisible)
     float brightness = qs.value("tiles/brightness", 1.0f).toFloat();
 
     bool noBasemap = (providerId == "none_black" || providerId == "none_white");
-    _settings->setBackgroundColor(
-        (providerId == "none_white") ? QColor(255, 255, 255) : QColor(0, 0, 0));
 
     for (const LayerPtr &layer : _glWidget->getMap()->getLayers()) {
         auto osm = std::dynamic_pointer_cast<OsmLayer>(layer);
@@ -1364,8 +1362,6 @@ MainWindow::_loadBaseMap()
     QSettings qs;
     QString providerId = qs.value("tiles/providerId", "osm_dark").toString();
     bool noBasemap = (providerId == "none_black" || providerId == "none_white");
-    _settings->setBackgroundColor(
-        (providerId == "none_white") ? QColor(255, 255, 255) : QColor(0, 0, 0));
 
     OsmLayer *layer = new OsmLayer();
     layer->setVisible(noBasemap ? false : _settings->getShowOpenStreetMap());
