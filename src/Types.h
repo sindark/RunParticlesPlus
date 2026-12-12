@@ -52,14 +52,14 @@ struct TrackPoint
 {
     TrackPoint() : time(0), ele(0.0), hasEle(false), segmentBreak(false) {}
 
-    TrackPoint(LonLat pos, time_t time) :
+    TrackPoint(LonLat pos, qint64 time) :
         pos(pos), time(time), ele(0.0), hasEle(false), segmentBreak(false) {}
 
-    TrackPoint(LonLat pos, time_t time, double ele) :
+    TrackPoint(LonLat pos, qint64 time, double ele) :
         pos(pos), time(time), ele(ele), hasEle(true), segmentBreak(false) {}
 
     LonLat pos;
-    time_t time;
+    qint64 time;
     double ele;
     bool hasEle;
     bool segmentBreak;
