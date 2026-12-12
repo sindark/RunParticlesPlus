@@ -25,6 +25,8 @@ public:
 protected:
     
     QList<Track*> *_tracks;
+    int _trkSegCount;
+    bool _markSegmentBreak;
     
     TrackPoint _currentPoint;
     
