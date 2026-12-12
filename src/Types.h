@@ -84,6 +84,10 @@ struct DeferredRequest
     std::atomic<int> status;
 };
 
+QDataStream &operator<<(QDataStream &out, const Vec2d &vec);
+QDataStream &operator>>(QDataStream &in, Vec2d &vec);
+QDataStream &operator<<(QDataStream &out, const Vec4f &vec);
+QDataStream &operator>>(QDataStream &in, Vec4f &vec);
 QDataStream &operator<<(QDataStream &out, const TrackPoint &point);
 QDataStream &operator>>(QDataStream &in, TrackPoint &point);
 QDataStream &operator<<(QDataStream &out, const Track &track);
