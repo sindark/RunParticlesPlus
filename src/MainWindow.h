@@ -3,6 +3,7 @@
 
 #include <QMainWindow>
 #include <QAction>
+#include <QActionGroup>
 #include <QLineEdit>
 #include <QMenuBar>
 #include <QProgressDialog>
@@ -36,136 +37,150 @@ typedef std::shared_ptr<LoadTrackLayerRequest> LoadTrackLayerRequestPtr;
 class MainWindow : public QMainWindow
 {
     Q_OBJECT
-    
+
 public:
-    
+
     MainWindow(QWidget * parent = 0, Qt::WindowFlags flags = Qt::WindowFlags());
-    
+
     virtual ~MainWindow();
-    
+
     LoadTrackLayerRequestPtr loadTrackFile(const QString &trackFilePath);
-    
+
     bool loadMapFile(const QString &path);
-    
+
     QList<LayerPtr> addLayersFromTracks(const QString &path, QList<Track*> &tracks);
-    
+
     bool addLayer(LayerPtr);
-    
+
     LayerPtr getLayerPtr(LayerId layerId);
-    
+
     LayerPtrList getLayers() const;
-    
+
     void removeLayers(const QList<LayerId> &layerIds);
-    
+
     void clearMap();
-    
+
     void setLayerName(LayerId layerId, const QString &name);
-    
+
     void setLayerSport(LayerId layerId, const QString &sport);
-    
+
     bool saveMapFile(const QString &path);
-    
+
     bool confirmAbandonMap();
-    
+
     QString getNetworkCacheDir() const;
-    
+
     void saveSettings();
-    
+
     void restoreSettings();
-    
+
     void applyTrackStyleRule(const TrackStyleRules &rules, TrackLayer *layer);
-    
+
     void applyTrackStyleRules(const TrackStyleRules &rules);
-    
+
     /* Deferred update restarts a timer that will update the map after a short
-     interval of time. This is used to prevent unnecessary redraws from 
+     interval of time. This is used to prevent unnecessary redraws from
      happening when loading thousands of new layers.
      */
     void deferredUpdate();
-    
+
 public slots:
     bool slotSaveMapFile();
-    
+
     bool slotSaveMapFileAs();
-    
+
     bool slotOpenMapFile();
-    
+
     bool slotOpenMapFile(const QString &path);
-    
+
     void slotNewMap();
-    
+
     void slotAddLayers();
-    
+
     void slotAddLayers(const QStringList &paths);
-    
+
     void slotRemoveLayers(const QList<LayerId> &layerIds);
-    
+
     void slotPlaybackRateChanged(double newRate);
-    
+
     void slotTimeChanged(double mapSeconds);
-    
+
     void onTimeSliderDrag(int seconds);
-    
+
     void slotLayerAdded(LayerId);
-    
+
     void slotFrameLayers(const QList<LayerId> layerIds);
-    
+
     void slotLayerSelectionChanged(const QList<LayerId> layerIds);
-    
+
     void slotLayerVisibilityChanged(LayerId layerId, bool visible);
-    
+
     /* Slot for when the user edits a layer's name */
     void slotUserChangedLayerName(LayerId layerId, const QString &newName);
-    
+
     /* Slot for when the user edits the layer's sport field */
     void slotUserChangedLayerSport(LayerId layerId, const QString &newSport);
-    
+
     void slotShowAboutDialog();
-    
+
     void slotShowPreferencesDialog();
-    
+
     void slotShowPlaybackWidget();
-    
+
     void slotShowLayerListWidget();
-    
+
     void slotShowMapWindow();
-    
+
     void slotTrackFileLoaded(DeferredLoadRequest *request);
-    
+
     void slotTrackFileLoadError(DeferredLoadRequest *request);
-    
+
     void slotLockViewToSelectedLayer();
-    
+
     void slotFrameSelectedLayers();
-    
+
     void slotOpenRecentMapFile(QAction *mapAction);
-    
+
     void slotAddRecentLayer(QAction *layerAction);
-    
+
     void slotSetStartingViewArea();
-    
+
     void slotAboutToQuit();
-    
+
     void slotUpdate();
-    
+
+    void slotBasemapProviderSelected(QAction *action);
+
+    void slotBasemapInvertToggled(bool inverted);
+
+    void slotBasemapBrightnessSelected(QAction *action);
+
+    void slotSetCustomTileUrl();
+
+    void slotSetTileApiKey();
+
 protected:
-    
+
     enum {
         _numRecentFiles = 5
     };
-    
+
     void closeEvent(QCloseEvent * event);
-    
+
     void _setupShortcuts();
-    
+
+    void _setupBasemapMenu();
+
+    void _applyBasemapSettings(bool ensureVisible = true);
+
     void _loadBaseMap();
-    
+
     void _addPathToRecentMenu(QMenu *theMenu, const QString &path);
-    
+
     void _showWidget(QWidget *widget);
-    
+
     MapFileIO *_fileIO;
-    
+
     QMenuBar *_menuBar;
     GLWidget *_glWidget;
     PlaybackWidget *_playbackWidget;
@@ -178,7 +193,10 @@ protected:
             *_lockViewToLayerAction, *_showPreferencesDialogAction,
             *_clearRecentLayersMenuAction, *_clearRecentMapsMenuAction,
             *_setStartingViewAreaAction, *_showExportImagesDialogAction,
-            *_undoAction, *_redoAction, *_quitAction;
+            *_undoAction, *_redoAction, *_quitAction,
+            *_basemapInvertAction, *_setCustomTileUrlAction,
+            *_setTileApiKeyAction;
+    QActionGroup *_basemapProviderGroup, *_basemapBrightnessGroup;
     QShortcut *_playPauseShortcut, *_addLayerShortcut, *_saveMapShortcut,
               *_openMapShortcut, *_newMapShortcut, *_playShortcut,
               *_playReverseShortcut, *_pauseShortcut;
