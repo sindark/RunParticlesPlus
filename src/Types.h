@@ -94,14 +94,21 @@ enum RequestStatus {
 struct DeferredRequest
 {
     DeferredRequest();
-    virtual ~DeferredRequest();
+    virtual ~DeferredRequest() {}
 
     std::atomic<int> status;
     QString error;
 };
 
-QDataStream &operator<<(QDataStream &out, const Vec2d &vec);
-QDataStream &operator>>(QDataStream &in, Vec2d &vec);
+inline QDataStream &operator<<(QDataStream &out, const Vec2d &vec)
+{
+    return out << vec.x << vec.y;
+}
+
+inline QDataStream &operator>>(QDataStream &in, Vec2d &vec)
+{
+    return in >> vec.x >> vec.y;
+}
 QDataStream &operator<<(QDataStream &out, const Vec4f &vec);
 QDataStream &operator>>(QDataStream &in, Vec4f &vec);
 QDataStream &operator<<(QDataStream &out, const TrackPoint &point);
