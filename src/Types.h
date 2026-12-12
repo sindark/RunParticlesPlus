@@ -81,7 +81,7 @@ struct PathPoint
     float time;
 };
 
-typedef std::vector<PathPoint> Path;
+typedef QVector<PathPoint> Path;
 
 struct DeferredRequest
 {
