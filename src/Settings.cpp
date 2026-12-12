@@ -191,8 +191,8 @@ Settings::getStartingViewArea()
                 return LonLatBox(bounds[0], bounds[1], bounds[2], bounds[3]);
         }
     }
-    // Default is centered over Oakland
-    return LonLatBox(-122.37, 37.93, -122.27, 37.73);
+    // Default is centred over Toronto (Lakeshore to Beltline Trail)
+    return LonLatBox(-79.465, 43.712, -79.325, 43.628);
 }
 
 void
