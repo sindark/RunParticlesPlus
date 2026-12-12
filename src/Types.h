@@ -71,7 +71,7 @@ struct Track
 
     QString name;
     QString sport;
-    QString filePath;
+    QString sourceFilePath;
     QList<TrackPoint> points;
 };
 
