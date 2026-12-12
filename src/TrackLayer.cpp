@@ -168,9 +168,9 @@ TrackLayer::project(const Projection &projection)
         _path_hi.push_back(newPt);
     }
 
-    PathUtil::DouglasPeucker(_path_hi, _path_md, 10.);
-    PathUtil::DouglasPeucker(_path_md, _path_lo, 50.);
-    PathUtil::DouglasPeucker(_path_lo, _path_xlo, 200.);
+_path_md = PathUtil::DouglasPeucker(_path_hi, 10.);
+    _path_lo = PathUtil::DouglasPeucker(_path_md, 50.);
+    _path_xlo = PathUtil::DouglasPeucker(_path_lo, 200.);
     _pointDataDirty = true;
     _projected = true;
 }
