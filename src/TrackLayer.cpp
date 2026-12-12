@@ -154,6 +154,7 @@ TrackLayer::project(const Projection &projection)
     }
 
     _bounds = BoundingBox();
+    bool boundsInitialized = false;
     _path_hi.clear();
     _path_md.clear();
     _path_lo.clear();
@@ -166,7 +167,15 @@ TrackLayer::project(const Projection &projection)
 
     for (const TrackPoint &pt : _track->points) {
         MapPoint worldPt = projection.toProjection(pt.pos);
-        _bounds.include(worldPt);
+        if (!boundsInitialized) {
+            _bounds = BoundingBox(worldPt, worldPt);
+            boundsInitialized = true;
+        } else {
+            _bounds.upperLeft.x = std::min(_bounds.upperLeft.x, worldPt.x);
+            _bounds.upperLeft.y = std::max(_bounds.upperLeft.y, worldPt.y);
+            _bounds.lowerRight.x = std::max(_bounds.lowerRight.x, worldPt.x);
+            _bounds.lowerRight.y = std::min(_bounds.lowerRight.y, worldPt.y);
+        }
         MapPoint relPt = worldPt - _positionOffset;
         if (glm::length(relPt - lastPt) < 4.)
             continue;
