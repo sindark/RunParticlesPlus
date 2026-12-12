@@ -29,9 +29,9 @@ jobs:
         run: |
           QT_PREFIX="$(brew --prefix qt)"
           cd xcode
-          "$QT_PREFIX/bin/macdeployqt" RunParticles.app -always-overwrite
-          codesign --force --deep --sign - RunParticles.app
-          ditto -c -k --sequesterRsrc --keepParent RunParticles.app RunParticlesPlus-macOS.zip
+          "$QT_PREFIX/bin/macdeployqt" RunParticlesPlus.app -always-overwrite
+          codesign --force --deep --sign - RunParticlesPlus.app
+          ditto -c -k --sequesterRsrc --keepParent RunParticlesPlus.app RunParticlesPlus-macOS.zip
 
       - name: Upload macOS app artifact
         uses: actions/upload-artifact@v6
