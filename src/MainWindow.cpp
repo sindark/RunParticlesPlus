@@ -551,6 +551,7 @@ MainWindow::_applyBasemapSettings(bool ensureVisible)
     float brightness = qs.value("tiles/brightness", 1.0f).toFloat();
 
     bool noBasemap = (providerId == "none_black" || providerId == "none_white");
+    bool whiteBg = (providerId == "none_white");
 
     for (const LayerPtr &layer : _glWidget->getMap()->getLayers()) {
         auto osm = std::dynamic_pointer_cast<OsmLayer>(layer);
@@ -565,6 +566,8 @@ MainWindow::_applyBasemapSettings(bool ensureVisible)
                     osm->setVisible(true);
             }
             _layerListWidget->updateLayer(osm.get());
+        } else if (auto trk = std::dynamic_pointer_cast<TrackLayer>(layer)) {
+            trk->setWhiteBackground(whiteBg);
         }
     }
     _glWidget->update();
