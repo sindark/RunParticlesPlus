@@ -95,6 +95,7 @@ struct DeferredRequest
     virtual ~DeferredRequest() {}
 
     std::atomic<int> status;
+    QString error;
 };
 
 QDataStream &operator<<(QDataStream &out, const Vec2d &vec);
