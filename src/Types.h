@@ -2,6 +2,7 @@
 #define TYPES_H
 
 #include <QColor>
+#include <QDataStream>
 #include <QDateTime>
 #include <QList>
 #include <QMap>
@@ -82,5 +83,10 @@ struct DeferredRequest
 
     std::atomic<int> status;
 };
+
+QDataStream &operator<<(QDataStream &out, const TrackPoint &point);
+QDataStream &operator>>(QDataStream &in, TrackPoint &point);
+QDataStream &operator<<(QDataStream &out, const Track &track);
+QDataStream &operator>>(QDataStream &in, Track &track);
 
 #endif
