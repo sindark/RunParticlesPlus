@@ -463,8 +463,8 @@ TrackLayer::_hasGapInTimeSpan(float tStart, float tEnd) const
         return false;
     auto it1 = std::lower_bound(rt.constBegin(), rt.constEnd(), tStart);
     auto it2 = std::lower_bound(rt.constBegin(), rt.constEnd(), tEnd);
-    int i1 = std::min(int(it1 - rt.constBegin()), rt.size() - 1);
-    int i2 = std::min(int(it2 - rt.constBegin()), rt.size() - 1);
+    int i1 = std::min(int(it1 - rt.constBegin()), int(rt.size()) - 1);
+    int i2 = std::min(int(it2 - rt.constBegin()), int(rt.size()) - 1);
     for (int k = i1 + 1; k <= i2; ++k) {
         if (_rawMetrics.isGap[k])
             return true;
