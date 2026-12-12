@@ -25,7 +25,20 @@ typedef glm::vec3 Vec3f;
 typedef glm::vec4 Vec4f;
 typedef glm::vec4 ColorA;
 
-typedef Vec2d LonLat;
+struct LonLat : public Vec2d
+{
+    LonLat() : Vec2d(0.0, 0.0) {}
+    LonLat(double lon, double lat) : Vec2d(lon, lat) {}
+    LonLat(const Vec2d &v) : Vec2d(v) {}
+
+    double lon() const { return x; }
+    double lat() const { return y; }
+    double &lon() { return x; }
+    double &lat() { return y; }
+    void setLon(double v) { x = v; }
+    void setLat(double v) { y = v; }
+};
+
 typedef Vec2d MapPoint;
 
 typedef std::set<uint> PassMap;
