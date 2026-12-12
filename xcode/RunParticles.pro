@@ -60,6 +60,7 @@ QMAKE_INCDIR_OPENGL = /System/Library/Frameworks/OpenGL.framework/Headers
 CONFIG += qt
 
 TEMPLATE = app
+TARGET = RunParticlesPlus
 
 ICON = RunParticles.icns
 
