@@ -98,6 +98,7 @@ HEADERS = ../src/AboutDialog.h \
           ../src/TcxHandler.h \
           ../src/TimeCtx.h \
           ../src/TrackFileReader.h \
+          ../src/TrackColourEngine.h \
           ../src/TrackLayer.h \
           ../src/Types.h \
           ../src/Util.h \
