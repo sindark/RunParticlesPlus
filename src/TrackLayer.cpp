@@ -2,8 +2,8 @@
 
 #include <QColor>
 #include <QDebug>
-#include <QMessageBox>
 #include <QMatrix4x4>
+#include <QMessageBox>
 #include <QSettings>
 #include <QVector2D>
 #include <QVector4D>
@@ -18,12 +18,33 @@
 
 const ColorA SelectedColor = ColorA(1.f, 1.f, 1.f, 1.f);
 
+QOpenGLShaderProgram*
+TrackLayer::_sharedShader()
+{
+    static QOpenGLShaderProgram *s_shader = nullptr;
+    if (!s_shader) {
+        s_shader = new QOpenGLShaderProgram();
+        Util::loadGLSLShader(QOpenGLShader::Vertex, ":track1.vert", s_shader);
+        Util::loadGLSLShader(QOpenGLShader::Geometry, ":track1.geom", s_shader);
+        Util::loadGLSLShader(QOpenGLShader::Fragment, ":track1.frag", s_shader);
+        if (!s_shader->link()) {
+            QString details = s_shader->log();
+            qWarning() << "Failed to link track shader:" << details;
+            static bool shownShaderErr = false;
+            if (!shownShaderErr) {
+                shownShaderErr = true;
+                QMessageBox::warning(nullptr, "Track Shader Error", details);
+            }
+        }
+    }
+    return s_shader;
+}
+
 TrackLayer::TrackLayer(Track *track) : Layer(),
     _track(track),
     _positionOffset(0., 0.),
     _isSetup(false),
     _projected(false),
-    _shader(new QOpenGLShaderProgram),
     _duration(0),
     _trackColor(1.f, 1.f, 1.f, 1.f),
     _trackWidth(3),
@@ -41,7 +62,6 @@ TrackLayer::TrackLayer(Track *track) : Layer(),
 
 TrackLayer::~TrackLayer()
 {
-    delete _shader;
     delete _track;
 }
 
@@ -189,7 +209,7 @@ TrackLayer::project(const Projection &projection)
         _path_hi.push_back(newPt);
     }
 
-    _path_md = PathUtil::DouglasPeucker(_path_hi, 10.);
+    _path_md = PathUtil::DouglasPeucker(_path_hi, 16.);
     _path_lo = PathUtil::DouglasPeucker(_path_md, 50.);
     _path_xlo = PathUtil::DouglasPeucker(_path_lo, 200.);
     _pointDataDirty = true;
@@ -201,6 +221,17 @@ TrackLayer::draw(uint pass, const ViewCtx &viewCtx, const TimeCtx &timeCtx)
 {
     if (!_projected || !_visible || _path_hi.size() < 2)
         return;
+
+    // Skip tracks completely outside the visible viewport
+    const BoundingBox &vp = viewCtx.getBoundingBox();
+    if (_bounds.valid() && vp.valid()) {
+        if (_bounds.lowerRight.x < vp.upperLeft.x ||
+            _bounds.upperLeft.x > vp.lowerRight.x ||
+            _bounds.upperLeft.y < vp.lowerRight.y ||
+            _bounds.lowerRight.y > vp.upperLeft.y) {
+            return;
+        }
+    }
 
     if (!_isSetup)
         _setup();
@@ -215,11 +246,39 @@ TrackLayer::draw(uint pass, const ViewCtx &viewCtx, const TimeCtx &timeCtx)
     if ((pass == Pass_UnselectedPath && !selected) ||
         (pass == Pass_SelectedPath && selected))
     {
+        const Path *activePath = &_path_hi;
+        PathMesh *mesh = &_vboHi;
+        double res = viewCtx.getResolution();
+        if (res > 120.) {
+            activePath = &_path_xlo;
+            mesh = &_vboXLo;
+        } else if (res > 24.) {
+            activePath = &_path_lo;
+            mesh = &_vboLo;
+        } else if (res > 6.) {
+            activePath = &_path_md;
+            mesh = &_vboMd;
+        }
+
+        if (mesh->numVerts <= 0)
+            return;
+
+        float tNow = float(timeCtx.getMapSeconds());
+        auto endIt = std::upper_bound(
+            activePath->begin(), activePath->end(), tNow,
+            [](float t, const PathPoint &pt) { return t < pt.time; });
+        int completedVerts = int(endIt - activePath->begin());
+        if (completedVerts < 2)
+            return;
+
+        int drawCount = std::min(mesh->numVerts, completedVerts + 2);
+
         QOpenGLFunctions_4_1_Core *f = GLUtil::gl();
         f->glEnable(GL_BLEND);
         f->glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 
-        _shader->bind();
+        QOpenGLShaderProgram *shader = _sharedShader();
+        shader->bind();
         ColorA selCol = _whiteBg ? ColorA(0.1f, 0.1f, 0.1f, 1.f) : SelectedColor;
         ColorA col = selected ? selCol : _trackColor;
         float thickness = selected ? float(_trackWidth * 2) : float(_trackWidth);
@@ -231,38 +290,26 @@ TrackLayer::draw(uint pass, const ViewCtx &viewCtx, const TimeCtx &timeCtx)
         MapPoint w2c = viewCtx.getWorldToCamera() + _positionOffset;
         mvp.translate(float(w2c.x), float(w2c.y), 0.f);
 
-        _shader->setUniformValue("mvp", mvp);
-        _shader->setUniformValue("uColor",
-                                 QVector4D(col.r, col.g, col.b, col.a));
-        _shader->setUniformValue("uUsePointColor", usePointColor ? 1 : 0);
-        _shader->setUniformValue("uLineAlpha", _whiteBg ? 0.88f : 0.50f);
-        _shader->setUniformValue("THICKNESS", thickness);
-        _shader->setUniformValue("MITER_LIMIT", 0.5f);
-        _shader->setUniformValue("WIN_SCALE",
-                                 QVector2D(viewCtx.getViewportWidth(),
-                                           viewCtx.getViewportHeight()));
-        _shader->setUniformValue("TIME_SECONDS",
-                                 float(timeCtx.getMapSeconds()));
-        _shader->setUniformValue("uGapFilterEnabled",
-                                 _colourConfig.gapFilterEnabled ? 1 : 0);
-        _shader->setUniformValue("uGapThresholdMeters",
-                                 float(_colourConfig.gapThresholdMeters));
+        shader->setUniformValue("mvp", mvp);
+        shader->setUniformValue("uColor",
+                                QVector4D(col.r, col.g, col.b, col.a));
+        shader->setUniformValue("uUsePointColor", usePointColor ? 1 : 0);
+        shader->setUniformValue("uLineAlpha", _whiteBg ? 0.88f : 0.50f);
+        shader->setUniformValue("THICKNESS", thickness);
+        shader->setUniformValue("MITER_LIMIT", 0.5f);
+        shader->setUniformValue("WIN_SCALE",
+                                QVector2D(viewCtx.getViewportWidth(),
+                                          viewCtx.getViewportHeight()));
+        shader->setUniformValue("TIME_SECONDS", tNow);
+        shader->setUniformValue("uGapFilterEnabled",
+                                _colourConfig.gapFilterEnabled ? 1 : 0);
+        shader->setUniformValue("uGapThresholdMeters",
+                                float(_colourConfig.gapThresholdMeters));
 
-        PathMesh *mesh = &_vboHi;
-        double res = viewCtx.getResolution();
-        if (res > 200.)
-            mesh = &_vboXLo;
-        else if (res > 40.)
-            mesh = &_vboLo;
-        else if (res > 8.)
-            mesh = &_vboMd;
-
-        if (mesh->numVerts > 0) {
-            mesh->vao.bind();
-            f->glDrawArrays(GL_LINE_STRIP_ADJACENCY, 0, mesh->numVerts);
-            mesh->vao.release();
-        }
-        _shader->release();
+        mesh->vao.bind();
+        f->glDrawArrays(GL_LINE_STRIP_ADJACENCY, 0, drawCount);
+        mesh->vao.release();
+        shader->release();
     } else if (pass == Pass_Particles) {
         _drawParticle(viewCtx, timeCtx);
     }
@@ -315,18 +362,7 @@ TrackLayer::getTrack() const
 void
 TrackLayer::_setup()
 {
-    Util::loadGLSLShader(QOpenGLShader::Vertex, ":track1.vert", _shader);
-    Util::loadGLSLShader(QOpenGLShader::Geometry, ":track1.geom", _shader);
-    Util::loadGLSLShader(QOpenGLShader::Fragment, ":track1.frag", _shader);
-    if (!_shader->link()) {
-        QString details = _shader->log();
-        qWarning() << "Failed to link track shader:" << details;
-        static bool shownShaderErr = false;
-        if (!shownShaderErr) {
-            shownShaderErr = true;
-            QMessageBox::warning(nullptr, "Track Shader Error", details);
-        }
-    }
+    _sharedShader();
 
     _makeVbo(_path_hi, _vboHi);
     _makeVbo(_path_md, _vboMd);
@@ -526,7 +562,17 @@ TrackLayer::_drawParticle(const ViewCtx &viewCtx, const TimeCtx &timeCtx)
         relPos = glm::mix(it->pos, nextIt->pos, double(frac));
     }
 
-    MapPoint w2c = viewCtx.getWorldToCamera() + _positionOffset + relPos;
+    MapPoint worldPos = _positionOffset + relPos;
+    const BoundingBox &vp = viewCtx.getBoundingBox();
+    if (vp.valid()) {
+        double pad = viewCtx.getResolution() * 12.0;
+        if (worldPos.x < vp.upperLeft.x - pad || worldPos.x > vp.lowerRight.x + pad ||
+            worldPos.y > vp.upperLeft.y + pad || worldPos.y < vp.lowerRight.y - pad) {
+            return;
+        }
+    }
+
+    MapPoint w2c = viewCtx.getWorldToCamera() + worldPos;
     QMatrix4x4 mvp = viewCtx.getProjection();
     mvp.translate(float(w2c.x), float(w2c.y), 0.f);
 
