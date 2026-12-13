@@ -71,7 +71,11 @@ public:
     void applyColourConfig(const TrackColourConfig &cfg,
                            const MetricPercentiles &pct);
 
-    void setWhiteBackground(bool whiteBg) { _whiteBg = whiteBg; }
+    void setWhiteBackground(bool whiteBg);
+
+    static void beginPathBatch(const ViewCtx &viewCtx, const TimeCtx &timeCtx);
+
+    static void endPathBatch();
 
     const RawTrackMetrics& rawMetrics();
 
