@@ -3,6 +3,7 @@
 #include <QApplication>
 #include <QStandardPaths>
 #include <QDir>
+#include <QEvent>
 #include <QEventLoop>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -54,6 +55,34 @@ static void arrangeWindowsNonOverlapping(QWidget *glWidget,
     glWidget->setGeometry(rightX, topY, rightW, mapH);
     playback->setGeometry(rightX, playY, rightW, playH);
 }
+
+class FinishedBadgeFilter : public QObject
+{
+public:
+    FinishedBadgeFilter(QWidget *target, QLabel *badge)
+        : QObject(target), _target(target), _badge(badge) {}
+
+    void reposition()
+    {
+        if (_target && _badge) {
+            _badge->move(qMax(4, _target->width() - _badge->width() - 12),
+                         qMax(4, _target->height() - _badge->height() - 12));
+        }
+    }
+
+protected:
+    bool eventFilter(QObject *obj, QEvent *event) override
+    {
+        if (obj == _target && event->type() == QEvent::Resize) {
+            reposition();
+        }
+        return QObject::eventFilter(obj, event);
+    }
+
+private:
+    QWidget *_target;
+    QLabel *_badge;
+};
 
 MainWindow::MainWindow(QWidget * parent,
                        Qt::WindowFlags flags) :
@@ -196,6 +225,34 @@ MainWindow::MainWindow(QWidget * parent,
     _viewMenu->addSeparator();
     _viewMenu->addAction(_setStartingViewAreaAction);
     _viewMenu->addAction(_centreOnTorontoAction);
+    _viewMenu->addSeparator();
+    QLabel *finishedBadge = new QLabel(_glWidget);
+    finishedBadge->setObjectName("allTracksFinishedBadge");
+    finishedBadge->setFixedSize(10, 10);
+    finishedBadge->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    finishedBadge->setStyleSheet(
+        "background-color: rgba(140, 150, 165, 90);"
+        "border: 1px solid rgba(180, 190, 205, 160);"
+        "border-radius: 5px;");
+    bool showDone = QSettings().value("view/showFinishedIndicator", true).toBool();
+    finishedBadge->setProperty("enabledByUser", showDone);
+    finishedBadge->hide();
+    FinishedBadgeFilter *badgeFilter = new FinishedBadgeFilter(_glWidget, finishedBadge);
+    _glWidget->installEventFilter(badgeFilter);
+    badgeFilter->reposition();
+
+    QAction *showDoneAct = new QAction("Show Finished Indicator", this);
+    showDoneAct->setCheckable(true);
+    showDoneAct->setChecked(showDone);
+    connect(showDoneAct, &QAction::toggled, this, [this](bool enabled) {
+        QSettings().setValue("view/showFinishedIndicator", enabled);
+        if (QLabel *b = _glWidget->findChild<QLabel*>("allTracksFinishedBadge")) {
+            b->setProperty("enabledByUser", enabled);
+            if (!enabled)
+                b->hide();
+        }
+    });
+    _viewMenu->addAction(showDoneAct);
     connect(_lockViewToLayerAction, &QAction::triggered,
             this, &MainWindow::slotLockViewToSelectedLayer);
     connect(_frameSelectedLayersAction, &QAction::triggered,
@@ -1520,6 +1577,21 @@ void
 MainWindow::slotTimeChanged(double mapSeconds)
 {
     _playbackWidget->setTime(mapSeconds);
+    if (QLabel *badge = _glWidget->findChild<QLabel*>("allTracksFinishedBadge")) {
+        bool enabled = badge->property("enabledByUser").toBool();
+        int dur = _glWidget->getMap()->getDuration();
+        bool done = enabled && (dur > 0) && (mapSeconds >= double(dur) - 0.5);
+        if (done) {
+            badge->move(qMax(4, _glWidget->width() - badge->width() - 12),
+                        qMax(4, _glWidget->height() - badge->height() - 12));
+            if (!badge->isVisible()) {
+                badge->show();
+                badge->raise();
+            }
+        } else if (badge->isVisible()) {
+            badge->hide();
+        }
+    }
 }
 
 void
