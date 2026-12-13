@@ -289,6 +289,7 @@ TrackLayer::appendBatchSegments(int lodLevel,
         seg.ay = dy + float(pA.pos.y);
         seg.bx = dx + float(pB.pos.x);
         seg.by = dy + float(pB.pos.y);
+        seg.timeStart = pA.time;
         seg.timeEnd = pB.time;
         seg.rA = dA.x();
         seg.gA = dA.y();
