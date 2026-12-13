@@ -8,6 +8,8 @@
  */
 
 #include "Map.h"
+#include "GLUtil.h"
+#include "TrackLayer.h"
 
 #include "MapProjectorWorker.h"
 
@@ -30,13 +32,24 @@ Map::~Map()
 void
 Map::draw(const ViewCtx &viewCtx, const TimeCtx &timeCtx)
 {
-    PassMap::iterator pass;
-    LayerPtrList::iterator it;
-    for (pass = _passes.begin(); pass != _passes.end(); pass++) {
-        unsigned int thisPass = *pass;
-        for (it = _layers.begin(); it != _layers.end(); it++) {
-            (*it)->draw(thisPass, viewCtx, timeCtx);
+    for (uint pass : _passes) {
+        bool pathBatch = (pass == TrackLayer::Pass_UnselectedPath ||
+                          pass == TrackLayer::Pass_SelectedPath);
+        bool particleBatch = (pass == TrackLayer::Pass_Particles);
+        if (pathBatch)
+            TrackLayer::beginPathBatch(viewCtx, timeCtx);
+        else if (particleBatch)
+            GLUtil::beginCircleBatch(viewCtx);
+
+        for (const LayerPtr &layer : _layers) {
+            if (layer)
+                layer->draw(pass, viewCtx, timeCtx);
         }
+
+        if (pathBatch)
+            TrackLayer::endPathBatch();
+        else if (particleBatch)
+            GLUtil::endCircleBatch();
     }
 }
 
