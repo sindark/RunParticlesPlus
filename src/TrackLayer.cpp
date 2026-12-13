@@ -18,6 +18,14 @@
 
 const ColorA SelectedColor = ColorA(1.f, 1.f, 1.f, 1.f);
 
+namespace {
+    bool s_inPathBatch = false;
+    bool s_batchWhiteBg = false;
+    bool s_batchGapEnabled = true;
+    double s_batchGapMeters = 300.0;
+    float s_batchTimeSeconds = 0.0f;
+}
+
 QOpenGLShaderProgram*
 TrackLayer::_sharedShader()
 {
@@ -40,6 +48,34 @@ TrackLayer::_sharedShader()
     return s_shader;
 }
 
+void
+TrackLayer::beginPathBatch(const ViewCtx &viewCtx, const TimeCtx &timeCtx)
+{
+    QOpenGLFunctions_4_1_Core *f = GLUtil::gl();
+    f->glEnable(GL_BLEND);
+    f->glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+
+    QOpenGLShaderProgram *shader = _sharedShader();
+    shader->bind();
+    s_batchTimeSeconds = float(timeCtx.getMapSeconds());
+    shader->setUniformValue("MITER_LIMIT", 0.5f);
+    shader->setUniformValue("WIN_SCALE",
+                            QVector2D(viewCtx.getViewportWidth(),
+                                      viewCtx.getViewportHeight()));
+    shader->setUniformValue("TIME_SECONDS", s_batchTimeSeconds);
+    shader->setUniformValue("uLineAlpha", s_batchWhiteBg ? 0.88f : 0.50f);
+    shader->setUniformValue("uGapFilterEnabled", s_batchGapEnabled ? 1 : 0);
+    shader->setUniformValue("uGapThresholdMeters", float(s_batchGapMeters));
+    s_inPathBatch = true;
+}
+
+void
+TrackLayer::endPathBatch()
+{
+    s_inPathBatch = false;
+    _sharedShader()->release();
+}
+
 TrackLayer::TrackLayer(Track *track) : Layer(),
     _track(track),
     _positionOffset(0., 0.),
@@ -53,6 +89,10 @@ TrackLayer::TrackLayer(Track *track) : Layer(),
     _pointDataDirty(false),
     _whiteBg(QSettings().value("tiles/providerId", "osm_dark").toString() == "none_white")
 {
+    s_batchWhiteBg = _whiteBg;
+    s_batchGapEnabled = _colourConfig.gapFilterEnabled;
+    s_batchGapMeters = _colourConfig.gapThresholdMeters;
+
     if (_track && !_track->points.isEmpty()) {
         _startTime = QDateTime::fromSecsSinceEpoch(_track->points.first().time);
         time_t span = _track->points.last().time - _track->points.first().time;
@@ -63,6 +103,13 @@ TrackLayer::TrackLayer(Track *track) : Layer(),
 TrackLayer::~TrackLayer()
 {
     delete _track;
+}
+
+void
+TrackLayer::setWhiteBackground(bool whiteBg)
+{
+    _whiteBg = whiteBg;
+    s_batchWhiteBg = whiteBg;
 }
 
 QString
@@ -163,6 +210,8 @@ TrackLayer::applyColourConfig(const TrackColourConfig &cfg,
 
     _colourConfig = cfg;
     _percentiles = pct;
+    s_batchGapEnabled = cfg.gapFilterEnabled;
+    s_batchGapMeters = cfg.gapThresholdMeters;
     if (recomputeRaw)
         _rawMetricsComputed = false;
     _pointDataDirty = true;
@@ -209,8 +258,8 @@ TrackLayer::project(const Projection &projection)
         _path_hi.push_back(newPt);
     }
 
-    _path_md = PathUtil::DouglasPeucker(_path_hi, 16.);
-    _path_lo = PathUtil::DouglasPeucker(_path_md, 50.);
+    _path_md = PathUtil::DouglasPeucker(_path_hi, 20.);
+    _path_lo = PathUtil::DouglasPeucker(_path_md, 55.);
     _path_xlo = PathUtil::DouglasPeucker(_path_lo, 200.);
     _pointDataDirty = true;
     _projected = true;
@@ -222,7 +271,6 @@ TrackLayer::draw(uint pass, const ViewCtx &viewCtx, const TimeCtx &timeCtx)
     if (!_projected || !_visible || _path_hi.size() < 2)
         return;
 
-    // Skip tracks completely outside the visible viewport
     const BoundingBox &vp = viewCtx.getBoundingBox();
     if (_bounds.valid() && vp.valid()) {
         if (_bounds.lowerRight.x < vp.upperLeft.x ||
@@ -252,10 +300,10 @@ TrackLayer::draw(uint pass, const ViewCtx &viewCtx, const TimeCtx &timeCtx)
         if (res > 120.) {
             activePath = &_path_xlo;
             mesh = &_vboXLo;
-        } else if (res > 24.) {
+        } else if (res > 20.) {
             activePath = &_path_lo;
             mesh = &_vboLo;
-        } else if (res > 6.) {
+        } else if (res > 5.) {
             activePath = &_path_md;
             mesh = &_vboMd;
         }
@@ -263,22 +311,37 @@ TrackLayer::draw(uint pass, const ViewCtx &viewCtx, const TimeCtx &timeCtx)
         if (mesh->numVerts <= 0)
             return;
 
-        float tNow = float(timeCtx.getMapSeconds());
-        auto endIt = std::upper_bound(
-            activePath->begin(), activePath->end(), tNow,
-            [](float t, const PathPoint &pt) { return t < pt.time; });
-        int completedVerts = int(endIt - activePath->begin());
-        if (completedVerts < 2)
-            return;
-
-        int drawCount = std::min(mesh->numVerts, completedVerts + 2);
+        float tNow = s_inPathBatch ? s_batchTimeSeconds : float(timeCtx.getMapSeconds());
+        int drawCount = mesh->numVerts;
+        if (tNow < float(_duration)) {
+            auto endIt = std::upper_bound(
+                activePath->begin(), activePath->end(), tNow,
+                [](float t, const PathPoint &pt) { return t < pt.time; });
+            int completedVerts = int(endIt - activePath->begin());
+            if (completedVerts < 2)
+                return;
+            drawCount = std::min(mesh->numVerts, completedVerts + 2);
+        }
 
         QOpenGLFunctions_4_1_Core *f = GLUtil::gl();
-        f->glEnable(GL_BLEND);
-        f->glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-
         QOpenGLShaderProgram *shader = _sharedShader();
-        shader->bind();
+
+        if (!s_inPathBatch) {
+            f->glEnable(GL_BLEND);
+            f->glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+            shader->bind();
+            shader->setUniformValue("MITER_LIMIT", 0.5f);
+            shader->setUniformValue("WIN_SCALE",
+                                    QVector2D(viewCtx.getViewportWidth(),
+                                              viewCtx.getViewportHeight()));
+            shader->setUniformValue("TIME_SECONDS", tNow);
+            shader->setUniformValue("uLineAlpha", _whiteBg ? 0.88f : 0.50f);
+            shader->setUniformValue("uGapFilterEnabled",
+                                    _colourConfig.gapFilterEnabled ? 1 : 0);
+            shader->setUniformValue("uGapThresholdMeters",
+                                    float(_colourConfig.gapThresholdMeters));
+        }
+
         ColorA selCol = _whiteBg ? ColorA(0.1f, 0.1f, 0.1f, 1.f) : SelectedColor;
         ColorA col = selected ? selCol : _trackColor;
         float thickness = selected ? float(_trackWidth * 2) : float(_trackWidth);
@@ -294,22 +357,14 @@ TrackLayer::draw(uint pass, const ViewCtx &viewCtx, const TimeCtx &timeCtx)
         shader->setUniformValue("uColor",
                                 QVector4D(col.r, col.g, col.b, col.a));
         shader->setUniformValue("uUsePointColor", usePointColor ? 1 : 0);
-        shader->setUniformValue("uLineAlpha", _whiteBg ? 0.88f : 0.50f);
         shader->setUniformValue("THICKNESS", thickness);
-        shader->setUniformValue("MITER_LIMIT", 0.5f);
-        shader->setUniformValue("WIN_SCALE",
-                                QVector2D(viewCtx.getViewportWidth(),
-                                          viewCtx.getViewportHeight()));
-        shader->setUniformValue("TIME_SECONDS", tNow);
-        shader->setUniformValue("uGapFilterEnabled",
-                                _colourConfig.gapFilterEnabled ? 1 : 0);
-        shader->setUniformValue("uGapThresholdMeters",
-                                float(_colourConfig.gapThresholdMeters));
 
         mesh->vao.bind();
         f->glDrawArrays(GL_LINE_STRIP_ADJACENCY, 0, drawCount);
         mesh->vao.release();
-        shader->release();
+
+        if (!s_inPathBatch)
+            shader->release();
     } else if (pass == Pass_Particles) {
         _drawParticle(viewCtx, timeCtx);
     }
@@ -572,10 +627,6 @@ TrackLayer::_drawParticle(const ViewCtx &viewCtx, const TimeCtx &timeCtx)
         }
     }
 
-    MapPoint w2c = viewCtx.getWorldToCamera() + worldPos;
-    QMatrix4x4 mvp = viewCtx.getProjection();
-    mvp.translate(float(w2c.x), float(w2c.y), 0.f);
-
     bool selected = viewCtx.isSelected(id());
     QVector4D pColor = _whiteBg ? QVector4D(0.12f, 0.12f, 0.12f, 1.f)
                                 : QVector4D(1.f, 1.f, 1.f, 1.f);
@@ -583,5 +634,12 @@ TrackLayer::_drawParticle(const ViewCtx &viewCtx, const TimeCtx &timeCtx)
         pColor = QVector4D(_trackColor.r, _trackColor.g, _trackColor.b, 1.f);
 
     float radius = float(viewCtx.getResolution() * (selected ? 8.0 : 5.0));
-    GLUtil::drawCircle(mvp, pColor, radius, true);
+    if (GLUtil::inCircleBatch()) {
+        GLUtil::queueCircle(worldPos.x, worldPos.y, radius, pColor);
+    } else {
+        MapPoint w2c = viewCtx.getWorldToCamera() + worldPos;
+        QMatrix4x4 mvp = viewCtx.getProjection();
+        mvp.translate(float(w2c.x), float(w2c.y), 0.f);
+        GLUtil::drawCircle(mvp, pColor, radius, true);
+    }
 }
