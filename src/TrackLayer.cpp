@@ -2,6 +2,7 @@
 
 #include <QColor>
 #include <QDebug>
+#include <QMessageBox>
 #include <QMatrix4x4>
 #include <QSettings>
 #include <QVector2D>
@@ -314,11 +315,20 @@ TrackLayer::getTrack() const
 void
 TrackLayer::_setup()
 {
-    Util::loadGLSLShader(QOpenGLShader::Vertex, ":track1.vert", _shader);
-    Util::loadGLSLShader(QOpenGLShader::Geometry, ":track1.geom", _shader);
-    Util::loadGLSLShader(QOpenGLShader::Fragment, ":track1.frag", _shader);
-    if (!_shader->link())
-        qWarning() << "Failed to link track shader:" << _shader->log();
+    bool okV = Util::loadGLSLShader(QOpenGLShader::Vertex, ":track1.vert", _shader);
+    bool okG = Util::loadGLSLShader(QOpenGLShader::Geometry, ":track1.geom", _shader);
+    bool okF = Util::loadGLSLShader(QOpenGLShader::Fragment, ":track1.frag", _shader);
+    bool okL = _shader->link();
+    if (!okV || !okG || !okF || !okL) {
+        QString details = QString("okV=%1 okG=%2 okF=%3 okL=%4\n%5")
+            .arg(okV).arg(okG).arg(okF).arg(okL).arg(_shader->log());
+        qWarning() << "Failed to link track shader:" << details;
+        static bool shownShaderErr = false;
+        if (!shownShaderErr) {
+            shownShaderErr = true;
+            QMessageBox::warning(nullptr, "Track Shader Error", details);
+        }
+    }
 
     _makeVbo(_path_hi, _vboHi);
     _makeVbo(_path_md, _vboMd);
