@@ -1652,6 +1652,7 @@ MainWindow::slotLayerVisibilityChanged(LayerId layerId, bool visible)
     Layer *layer = _glWidget->getMap()->getLayer(layerId);
     if (layer)
         layer->setVisible(visible);
+    TrackLayer::bumpBatchRevision();
     _glWidget->update();
 }
 
