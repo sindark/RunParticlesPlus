@@ -1582,9 +1582,9 @@ MainWindow::slotTimeChanged(double mapSeconds)
         int dur = _glWidget->getMap()->getDuration();
         bool done = enabled && (dur > 0) && (mapSeconds >= double(dur) - 0.5);
         if (done) {
-            badge->move(qMax(4, _glWidget->width() - badge->width() - 12),
-                        qMax(4, _glWidget->height() - badge->height() - 12));
             if (!badge->isVisible()) {
+                badge->move(qMax(4, _glWidget->width() - badge->width() - 12),
+                            qMax(4, _glWidget->height() - badge->height() - 12));
                 badge->show();
                 badge->raise();
             }
