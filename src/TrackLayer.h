@@ -13,7 +13,19 @@
 #include <QVector>
 #include <QVector4D>
 
+#include <cstdint>
 #include <memory>
+#include <vector>
+
+struct TrackBatchSegment
+{
+    float ax, ay;
+    float bx, by;
+    float timeEnd;
+    float rA, gA, bA;
+    float rB, gB, bB;
+    float width;
+};
 
 class TrackLayer : public Layer
 {
@@ -71,13 +83,19 @@ public:
     void applyColourConfig(const TrackColourConfig &cfg,
                            const MetricPercentiles &pct);
 
+    const RawTrackMetrics& rawMetrics();
+
     void setWhiteBackground(bool whiteBg);
 
-    static void beginPathBatch(const ViewCtx &viewCtx, const TimeCtx &timeCtx);
+    bool isProjected() const { return _projected; }
 
-    static void endPathBatch();
+    void appendBatchSegments(int lodLevel,
+                             const MapPoint &batchOrigin,
+                             std::vector<TrackBatchSegment> &out);
 
-    const RawTrackMetrics& rawMetrics();
+    static uint64_t batchRevision();
+
+    static void bumpBatchRevision();
 
 protected:
 
@@ -91,6 +109,8 @@ protected:
             pointData(QOpenGLBuffer::VertexBuffer),
             numVerts(0) {}
     };
+
+    static QOpenGLShaderProgram* _sharedShader();
 
     void _setup();
 
@@ -121,8 +141,6 @@ protected:
     bool _isSetup;
 
     bool _projected;
-
-    static QOpenGLShaderProgram* _sharedShader();
 
     QDateTime _startTime;
 
