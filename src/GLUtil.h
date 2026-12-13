@@ -13,6 +13,8 @@
 #include <QOpenGLFunctions_4_1_Core>
 #include <QVector4D>
 
+class ViewCtx;
+
 namespace GLUtil
 {
     /* OpenGL functions for the current context. */
@@ -25,9 +27,17 @@ namespace GLUtil
      */
     void drawUnitQuad();
 
-    /* Draws a circle of the given radius about the origin using a flat color. */
     void drawCircle(const QMatrix4x4 &mvp, const QVector4D &color,
                     float radius, bool filled);
+
+    void beginCircleBatch(const ViewCtx &viewCtx);
+
+    void queueCircle(double worldX, double worldY, float radius,
+                     const QVector4D &color);
+
+    bool inCircleBatch();
+
+    void endCircleBatch();
 };
 
 #endif
