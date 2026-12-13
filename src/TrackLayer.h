@@ -118,7 +118,7 @@ protected:
 
     bool _projected;
 
-    QOpenGLShaderProgram *_shader;
+    static QOpenGLShaderProgram* _sharedShader();
 
     QDateTime _startTime;
 
