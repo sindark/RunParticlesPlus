@@ -1,4 +1,9 @@
 #include "GLUtil.h"
+#include "ViewCtx.h"
+#include <QOpenGLBuffer>
+#include <QOpenGLShaderProgram>
+#include <QOpenGLVertexArrayObject>
+#include <vector>
 
 #include <QDebug>
 #include <QOpenGLBuffer>
@@ -128,4 +133,147 @@ GLUtil::drawCircle(const QMatrix4x4 &mvp, const QVector4D &color,
         gl()->glDrawArrays(GL_LINE_STRIP, 1, CircleSegments + 1);
     s.circleVao.release();
     s.flatShader.release();
+}
+namespace {
+    struct CircleInstanceData {
+        float x, y, radius, pad;
+        float r, g, b, a;
+    };
+
+    bool s_inCircleBatch = false;
+    MapPoint s_batchW2C(0., 0.);
+    QMatrix4x4 s_batchProj;
+    std::vector<CircleInstanceData> s_circleInstances;
+    QOpenGLShaderProgram *s_instCircleShader = nullptr;
+    QOpenGLVertexArrayObject *s_instCircleVao = nullptr;
+    QOpenGLBuffer *s_instCircleQuadVbo = nullptr;
+    QOpenGLBuffer *s_instCircleDataVbo = nullptr;
+}
+
+void
+GLUtil::beginCircleBatch(const ViewCtx &viewCtx)
+{
+    s_inCircleBatch = true;
+    s_batchW2C = viewCtx.getWorldToCamera();
+    s_batchProj = viewCtx.getProjection();
+    s_circleInstances.clear();
+}
+
+bool
+GLUtil::inCircleBatch()
+{
+    return s_inCircleBatch;
+}
+
+void
+GLUtil::queueCircle(double worldX, double worldY, float radius,
+                    const QVector4D &color)
+{
+    if (!s_inCircleBatch)
+        return;
+    CircleInstanceData d;
+    d.x = float(s_batchW2C.x + worldX);
+    d.y = float(s_batchW2C.y + worldY);
+    d.radius = radius;
+    d.pad = 0.0f;
+    d.r = color.x();
+    d.g = color.y();
+    d.b = color.z();
+    d.a = color.w();
+    s_circleInstances.push_back(d);
+}
+
+void
+GLUtil::endCircleBatch()
+{
+    s_inCircleBatch = false;
+    if (s_circleInstances.empty())
+        return;
+
+    QOpenGLFunctions_4_1_Core *f = GLUtil::gl();
+    if (!s_instCircleShader) {
+        static const char *vertSrc =
+            "#version 410 core\n"
+            "layout(location = 0) in vec2 aQuad;\n"
+            "layout(location = 1) in vec4 aPosRadius;\n"
+            "layout(location = 2) in vec4 aColor;\n"
+            "uniform mat4 uProj;\n"
+            "out vec2 vLocal;\n"
+            "out vec4 vColor;\n"
+            "void main() {\n"
+            "    vec2 pos = aPosRadius.xy + aQuad * aPosRadius.z;\n"
+            "    gl_Position = uProj * vec4(pos, 0.0, 1.0);\n"
+            "    vLocal = aQuad;\n"
+            "    vColor = aColor;\n"
+            "}\n";
+        static const char *fragSrc =
+            "#version 410 core\n"
+            "in vec2 vLocal;\n"
+            "in vec4 vColor;\n"
+            "out vec4 fragColor;\n"
+            "void main() {\n"
+            "    float dist = length(vLocal);\n"
+            "    if (dist > 1.0) discard;\n"
+            "    float rim = smoothstep(0.68, 0.84, dist);\n"
+            "    vec3 rgb = mix(vColor.rgb, vec3(0.15, 0.15, 0.15), rim * 0.85);\n"
+            "    float alpha = vColor.a * (1.0 - smoothstep(0.88, 1.0, dist));\n"
+            "    fragColor = vec4(rgb, alpha);\n"
+            "}\n";
+
+        s_instCircleShader = new QOpenGLShaderProgram();
+        s_instCircleShader->addShaderFromSourceCode(QOpenGLShader::Vertex, vertSrc);
+        s_instCircleShader->addShaderFromSourceCode(QOpenGLShader::Fragment, fragSrc);
+        s_instCircleShader->link();
+
+        static const float quadVerts[8] = {
+            -1.f, -1.f,
+             1.f, -1.f,
+            -1.f,  1.f,
+             1.f,  1.f
+        };
+
+        s_instCircleVao = new QOpenGLVertexArrayObject();
+        s_instCircleVao->create();
+        s_instCircleVao->bind();
+
+        s_instCircleQuadVbo = new QOpenGLBuffer(QOpenGLBuffer::VertexBuffer);
+        s_instCircleQuadVbo->create();
+        s_instCircleQuadVbo->bind();
+        s_instCircleQuadVbo->setUsagePattern(QOpenGLBuffer::StaticDraw);
+        s_instCircleQuadVbo->allocate(quadVerts, sizeof(quadVerts));
+        f->glEnableVertexAttribArray(0);
+        f->glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), nullptr);
+        f->glVertexAttribDivisor(0, 0);
+
+        s_instCircleDataVbo = new QOpenGLBuffer(QOpenGLBuffer::VertexBuffer);
+        s_instCircleDataVbo->create();
+        s_instCircleDataVbo->bind();
+        s_instCircleDataVbo->setUsagePattern(QOpenGLBuffer::StreamDraw);
+        f->glEnableVertexAttribArray(1);
+        f->glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(CircleInstanceData), nullptr);
+        f->glVertexAttribDivisor(1, 1);
+
+        f->glEnableVertexAttribArray(2);
+        f->glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(CircleInstanceData),
+                                 reinterpret_cast<const void*>(4 * sizeof(float)));
+        f->glVertexAttribDivisor(2, 1);
+
+        s_instCircleVao->release();
+    }
+
+    f->glEnable(GL_BLEND);
+    f->glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+    s_instCircleShader->bind();
+    s_instCircleShader->setUniformValue("uProj", s_batchProj);
+
+    s_instCircleVao->bind();
+    s_instCircleDataVbo->bind();
+    s_instCircleDataVbo->allocate(
+        s_circleInstances.data(),
+        int(s_circleInstances.size() * sizeof(CircleInstanceData)));
+    f->glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4,
+                             GLsizei(s_circleInstances.size()));
+    s_instCircleVao->release();
+    s_instCircleShader->release();
 }
