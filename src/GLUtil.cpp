@@ -1,9 +1,6 @@
 #include "GLUtil.h"
 #include "ViewCtx.h"
-#include <QOpenGLBuffer>
-#include <QOpenGLShaderProgram>
-#include <QOpenGLVertexArrayObject>
-#include <vector>
+#include "Util.h"
 
 #include <QDebug>
 #include <QOpenGLBuffer>
@@ -13,8 +10,6 @@
 
 #include <cmath>
 #include <vector>
-
-#include "Util.h"
 
 namespace {
 
@@ -33,7 +28,8 @@ struct Shapes
 Shapes&
 shapes()
 {
-    static Shapes s;
+    static Shapes *sPtr = new Shapes();
+    Shapes &s = *sPtr;
     QOpenGLContext *ctx = QOpenGLContext::currentContext();
     if (s.context == ctx)
         return s;
@@ -134,6 +130,7 @@ GLUtil::drawCircle(const QMatrix4x4 &mvp, const QVector4D &color,
     s.circleVao.release();
     s.flatShader.release();
 }
+
 namespace {
     struct CircleInstanceData {
         float x, y, radius, pad;
