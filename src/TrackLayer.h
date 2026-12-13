@@ -21,6 +21,7 @@ struct TrackBatchSegment
 {
     float ax, ay;
     float bx, by;
+    float timeStart;
     float timeEnd;
     float rA, gA, bA;
     float rB, gB, bB;
