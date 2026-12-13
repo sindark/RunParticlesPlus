@@ -41,7 +41,7 @@ namespace {
     struct BatchVert {
         float ax, ay;
         float bx, by;
-        float endFlag, side, timeEnd;
+        float endFlag, side, timeStart, timeEnd;
         float r, g, b;
     };
 
@@ -49,11 +49,12 @@ namespace {
     QOpenGLVertexArrayObject *s_batchVao = nullptr;
     QOpenGLBuffer *s_batchVbo = nullptr;
     QOpenGLBuffer *s_batchEbo = nullptr;
-    std::vector<float> s_segEndTimes;
+    std::vector<float> s_segStartTimes;
     MapPoint s_batchOrigin(0., 0.);
     uint64_t s_builtRev = 0;
     int s_builtLod = -1;
     int s_builtLayerCount = -1;
+    bool s_batchWhiteBg = false;
 
     void ensureBatchShader()
     {
@@ -63,12 +64,18 @@ namespace {
             "#version 410 core\n"
             "layout(location = 0) in vec2 aPosA;\n"
             "layout(location = 1) in vec2 aPosB;\n"
-            "layout(location = 2) in vec3 aEndSideTime;\n"
+            "layout(location = 2) in vec4 aEndSideTimes;\n"
             "layout(location = 3) in vec3 aColor;\n"
             "uniform mat4 uMvp;\n"
             "uniform vec2 uWinScale;\n"
+            "uniform float uTimeSeconds;\n"
             "out vec3 vColor;\n"
             "void main() {\n"
+            "    if (aEndSideTimes.z > uTimeSeconds) {\n"
+            "        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);\n"
+            "        vColor = aColor;\n"
+            "        return;\n"
+            "    }\n"
             "    vec4 cA = uMvp * vec4(aPosA, 0.0, 1.0);\n"
             "    vec4 cB = uMvp * vec4(aPosB, 0.0, 1.0);\n"
             "    vec2 sA = (cA.xy / cA.w) * uWinScale;\n"
@@ -82,9 +89,23 @@ namespace {
             "    }\n"
             "    vec2 u = dir * inversesqrt(len2);\n"
             "    vec2 n = vec2(-u.y, u.x);\n"
-            "    vec2 base = (aEndSideTime.x > 0.5) ? sB : sA;\n"
-            "    float endSign = (aEndSideTime.x > 0.5) ? 1.0 : -1.0;\n"
-            "    vec2 pos = base + n * aEndSideTime.y + u * (endSign * 0.4 * abs(aEndSideTime.y));\n"
+            "    bool isActive = (aEndSideTimes.w > uTimeSeconds);\n"
+            "    vec2 sTip = sB;\n"
+            "    if (isActive) {\n"
+            "        float dt = aEndSideTimes.w - aEndSideTimes.z;\n"
+            "        float frac = 1.0;\n"
+            "        if (dt > 0.00001) {\n"
+            "            frac = clamp((uTimeSeconds - aEndSideTimes.z) / dt, 0.0, 1.0);\n"
+            "        }\n"
+            "        sTip = mix(sA, sB, frac);\n"
+            "    }\n"
+            "    vec2 base = sA;\n"
+            "    float endExt = -0.4 * abs(aEndSideTimes.y);\n"
+            "    if (aEndSideTimes.x > 0.5) {\n"
+            "        base = sTip;\n"
+            "        endExt = isActive ? 0.0 : (0.4 * abs(aEndSideTimes.y));\n"
+            "    }\n"
+            "    vec2 pos = base + n * aEndSideTimes.y + u * endExt;\n"
             "    gl_Position = vec4(pos / uWinScale, 0.0, 1.0);\n"
             "    vColor = aColor;\n"
             "}\n";
@@ -119,11 +140,11 @@ namespace {
         f->glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, stride,
                                  reinterpret_cast<const void*>(2 * sizeof(float)));
         f->glEnableVertexAttribArray(2);
-        f->glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, stride,
+        f->glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, stride,
                                  reinterpret_cast<const void*>(4 * sizeof(float)));
         f->glEnableVertexAttribArray(3);
         f->glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, stride,
-                                 reinterpret_cast<const void*>(7 * sizeof(float)));
+                                 reinterpret_cast<const void*>(8 * sizeof(float)));
 
         s_batchEbo = new QOpenGLBuffer(QOpenGLBuffer::IndexBuffer);
         s_batchEbo->create();
@@ -136,7 +157,8 @@ namespace {
     void rebuildMergedBatch(int lod, const LayerPtrList &layers)
     {
         ensureBatchShader();
-        s_segEndTimes.clear();
+        s_segStartTimes.clear();
+        s_batchWhiteBg = (QSettings().value("tiles/providerId", "osm_dark").toString() == "none_white");
 
         std::vector<TrackBatchSegment> segs;
         bool hasOrigin = false;
@@ -153,6 +175,8 @@ namespace {
 
         std::sort(segs.begin(), segs.end(),
                   [](const TrackBatchSegment &a, const TrackBatchSegment &b) {
+                      if (a.timeStart != b.timeStart)
+                          return a.timeStart < b.timeStart;
                       return a.timeEnd < b.timeEnd;
                   });
 
@@ -160,16 +184,16 @@ namespace {
         std::vector<GLuint> indices;
         verts.reserve(segs.size() * 4);
         indices.reserve(segs.size() * 6);
-        s_segEndTimes.reserve(segs.size());
+        s_segStartTimes.reserve(segs.size());
 
         for (size_t i = 0; i < segs.size(); ++i) {
             const TrackBatchSegment &s = segs[i];
-            s_segEndTimes.push_back(s.timeEnd);
+            s_segStartTimes.push_back(s.timeStart);
             GLuint base = GLuint(i * 4);
-            verts.push_back({ s.ax, s.ay, s.bx, s.by, 0.f,  s.width, s.timeEnd, s.rA, s.gA, s.bA });
-            verts.push_back({ s.ax, s.ay, s.bx, s.by, 0.f, -s.width, s.timeEnd, s.rA, s.gA, s.bA });
-            verts.push_back({ s.ax, s.ay, s.bx, s.by, 1.f,  s.width, s.timeEnd, s.rB, s.gB, s.bB });
-            verts.push_back({ s.ax, s.ay, s.bx, s.by, 1.f, -s.width, s.timeEnd, s.rB, s.gB, s.bB });
+            verts.push_back({ s.ax, s.ay, s.bx, s.by, 0.f,  s.width, s.timeStart, s.timeEnd, s.rA, s.gA, s.bA });
+            verts.push_back({ s.ax, s.ay, s.bx, s.by, 0.f, -s.width, s.timeStart, s.timeEnd, s.rA, s.gA, s.bA });
+            verts.push_back({ s.ax, s.ay, s.bx, s.by, 1.f,  s.width, s.timeStart, s.timeEnd, s.rB, s.gB, s.bB });
+            verts.push_back({ s.ax, s.ay, s.bx, s.by, 1.f, -s.width, s.timeStart, s.timeEnd, s.rB, s.gB, s.bB });
             indices.push_back(base + 0);
             indices.push_back(base + 1);
             indices.push_back(base + 2);
@@ -212,17 +236,15 @@ Map::draw(const ViewCtx &viewCtx, const TimeCtx &timeCtx)
                 rebuildMergedBatch(lod, _layers);
             }
 
-            if (!s_segEndTimes.empty()) {
+            if (!s_segStartTimes.empty()) {
                 float tNow = float(timeCtx.getMapSeconds());
-                auto endIt = std::upper_bound(s_segEndTimes.begin(),
-                                              s_segEndTimes.end(), tNow);
-                int activeSegs = int(endIt - s_segEndTimes.begin());
+                auto endIt = std::upper_bound(s_segStartTimes.begin(),
+                                              s_segStartTimes.end(), tNow);
+                int activeSegs = int(endIt - s_segStartTimes.begin());
                 if (activeSegs > 0) {
                     QOpenGLFunctions_4_1_Core *f = GLUtil::gl();
                     f->glEnable(GL_BLEND);
                     f->glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-
-                    bool whiteBg = (QSettings().value("tiles/providerId", "osm_dark").toString() == "none_white");
 
                     QMatrix4x4 mvp = viewCtx.getProjection();
                     MapPoint w2c = viewCtx.getWorldToCamera() + s_batchOrigin;
@@ -233,7 +255,8 @@ Map::draw(const ViewCtx &viewCtx, const TimeCtx &timeCtx)
                     s_batchShader->setUniformValue("uWinScale",
                                                    QVector2D(viewCtx.getViewportWidth(),
                                                              viewCtx.getViewportHeight()));
-                    s_batchShader->setUniformValue("uLineAlpha", whiteBg ? 0.88f : 0.50f);
+                    s_batchShader->setUniformValue("uTimeSeconds", tNow);
+                    s_batchShader->setUniformValue("uLineAlpha", s_batchWhiteBg ? 0.88f : 0.50f);
 
                     s_batchVao->bind();
                     f->glDrawElements(GL_TRIANGLES, activeSegs * 6,
@@ -298,6 +321,7 @@ Map::removeLayers(const QList<LayerId> &layerIds)
             ++i;
         }
     }
+    TrackLayer::bumpBatchRevision();
     emit(signalLayersRemoved(layerIds));
 }
 
@@ -321,7 +345,6 @@ Map::getLayerPtr(const LayerId id)
     if (_layerMap.find(id) != _layerMap.end())
         return _layerMap[id];
     return LayerPtr();
-
 }
 
 LayerPtrList
@@ -340,6 +363,7 @@ Map::clearLayers()
     _passes.clear();
     _layers.clear();
     _layerMap.clear();
+    TrackLayer::bumpBatchRevision();
 }
 
 bool
@@ -378,9 +402,10 @@ Map::_onLayerProjected(LayerPtr layerPtr)
     _layers.push_back(layerPtr);
     std::pair<LayerId, LayerPtr> mypair(layerPtr->id(), layerPtr);
     _layerMap.insert(mypair);
-    PassMap layerPasses = layerPtr->passes(); // FIXME (crash in RemoveLayersCommand undo)
+    PassMap layerPasses = layerPtr->passes();
     _passes.insert(layerPasses.begin(), layerPasses.end());
     _duration = (layerPtr->duration() > _duration) ? layerPtr->duration() : _duration;
     connect(layerPtr.get(), SIGNAL(layerUpdated()), SIGNAL(layerUpdated()));
+    TrackLayer::bumpBatchRevision();
     emit(signalLayerAdded(layerPtr->id()));
 }
