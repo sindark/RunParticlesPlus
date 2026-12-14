@@ -9,13 +9,15 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QHBoxLayout>
-#include <QScreen>
 #include <QInputDialog>
 #include <QLabel>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPixmap>
+#include <QScreen>
 #include <QSettings>
+
+#include <algorithm>
 
 #include "AddLayersCommand.h"
 #include "EditLayerCommand.h"
@@ -226,6 +228,7 @@ MainWindow::MainWindow(QWidget * parent,
     _viewMenu->addAction(_setStartingViewAreaAction);
     _viewMenu->addAction(_centreOnTorontoAction);
     _viewMenu->addSeparator();
+
     QLabel *finishedBadge = new QLabel(_glWidget);
     finishedBadge->setObjectName("allTracksFinishedBadge");
     finishedBadge->setFixedSize(10, 10);
@@ -253,6 +256,7 @@ MainWindow::MainWindow(QWidget * parent,
         }
     });
     _viewMenu->addAction(showDoneAct);
+
     connect(_lockViewToLayerAction, &QAction::triggered,
             this, &MainWindow::slotLockViewToSelectedLayer);
     connect(_frameSelectedLayersAction, &QAction::triggered,
@@ -506,7 +510,8 @@ MainWindow::_setupTrackColouringMenu()
         { TrackColourMode::ByActivityType,    "By Activity Type (Original)" },
         { TrackColourMode::OneColourPerTrack, "One Colour per Track (Automatic)" },
         { TrackColourMode::BySpeed,           "By Speed (km/h)" },
-        { TrackColourMode::BySlope,           "By Slope / Grade (%)" }
+        { TrackColourMode::BySlope,           "By Slope / Grade (%)" },
+        { TrackColourMode::ByElevation,       "By Elevation (m)" }
     };
     for (const auto &item : modeItems) {
         QAction *act = new QAction(item.label, this);
@@ -563,7 +568,7 @@ MainWindow::_setupTrackColouringMenu()
 
     colourMenu->addSeparator();
 
-    QMenu *scaleMenu = colourMenu->addMenu("Speed & Slope Scaling");
+    QMenu *scaleMenu = colourMenu->addMenu("Speed, Slope & Elevation Scaling");
     _scaleModeGroup = new QActionGroup(this);
     _scaleModeGroup->setExclusive(true);
 
@@ -606,6 +611,32 @@ MainWindow::_setupTrackColouringMenu()
             this, &MainWindow::slotRampStyleSelected);
 
     scaleMenu->addSeparator();
+    QActionGroup *rampThemeGroup = new QActionGroup(this);
+    rampThemeGroup->setExclusive(true);
+
+    QAction *classicRampAct = new QAction("Classic Rainbow (Indigo-Green-Red)", this);
+    classicRampAct->setCheckable(true);
+    classicRampAct->setData(int(MetricRampTheme::ClassicRainbow));
+    classicRampAct->setChecked(_colourConfig.rampTheme == MetricRampTheme::ClassicRainbow);
+    rampThemeGroup->addAction(classicRampAct);
+    scaleMenu->addAction(classicRampAct);
+
+    QAction *rocketPopAct = new QAction("Rocket Pop Mode (Blue-White-Red)", this);
+    rocketPopAct->setCheckable(true);
+    rocketPopAct->setData(int(MetricRampTheme::RocketPop));
+    rocketPopAct->setChecked(_colourConfig.rampTheme == MetricRampTheme::RocketPop);
+    rampThemeGroup->addAction(rocketPopAct);
+    scaleMenu->addAction(rocketPopAct);
+
+    connect(rampThemeGroup, &QActionGroup::triggered, this, [this](QAction *act) {
+        if (!act)
+            return;
+        _colourConfig.rampTheme = static_cast<MetricRampTheme>(act->data().toInt());
+        _colourConfig.save();
+        slotReapplyTrackColouring();
+    });
+
+    scaleMenu->addSeparator();
     _setSpeedRangeAction = new QAction("Set Absolute Speed Range (km/h)...", this);
     connect(_setSpeedRangeAction, &QAction::triggered,
             this, &MainWindow::slotSetAbsoluteSpeedRange);
@@ -616,7 +647,41 @@ MainWindow::_setupTrackColouringMenu()
             this, &MainWindow::slotSetAbsoluteSlopeRange);
     scaleMenu->addAction(_setSlopeRangeAction);
 
-    _showLegendAction = new QAction("Show Speed / Slope Legend...", this);
+    QAction *setEleRangeAct = new QAction("Set Absolute Elevation Range (m)...", this);
+    connect(setEleRangeAct, &QAction::triggered, this, [this]() {
+        bool ok1 = false;
+        double minEle = QInputDialog::getDouble(
+            this, "Absolute Elevation Minimum",
+            "Minimum elevation (m):", _colourConfig.minEleMeters, -500.0, 9000.0, 1, &ok1);
+        if (!ok1)
+            return;
+        bool ok2 = false;
+        double maxEle = QInputDialog::getDouble(
+            this, "Absolute Elevation Maximum",
+            "Maximum elevation (m):", std::max(minEle + 1.0, _colourConfig.maxEleMeters),
+            minEle + 0.5, 9000.0, 1, &ok2);
+        if (!ok2)
+            return;
+
+        _colourConfig.minEleMeters = minEle;
+        _colourConfig.maxEleMeters = maxEle;
+        _colourConfig.scaleMode = MetricScaleMode::AbsoluteRange;
+        _colourConfig.mode = TrackColourMode::ByElevation;
+        _colourConfig.save();
+
+        for (QAction *a : _scaleModeGroup->actions()) {
+            if (a->data().toInt() == int(MetricScaleMode::AbsoluteRange))
+                a->setChecked(true);
+        }
+        for (QAction *a : _colourModeGroup->actions()) {
+            if (a->data().toInt() == int(TrackColourMode::ByElevation))
+                a->setChecked(true);
+        }
+        slotReapplyTrackColouring();
+    });
+    scaleMenu->addAction(setEleRangeAct);
+
+    _showLegendAction = new QAction("Show Speed / Slope / Elevation Legend...", this);
     connect(_showLegendAction, &QAction::triggered,
             this, &MainWindow::slotShowLegendDialog);
     colourMenu->addAction(_showLegendAction);
@@ -994,8 +1059,9 @@ MainWindow::slotReapplyTrackColouring()
     MetricPercentiles pct;
     bool bySpeed = (_colourConfig.mode == TrackColourMode::BySpeed);
     bool bySlope = (_colourConfig.mode == TrackColourMode::BySlope);
+    bool byEle   = (_colourConfig.mode == TrackColourMode::ByElevation);
 
-    if ((bySpeed || bySlope) &&
+    if ((bySpeed || bySlope || byEle) &&
         _colourConfig.scaleMode == MetricScaleMode::CollectionPercentiles)
     {
         QVector<double> samples;
@@ -1009,6 +1075,8 @@ MainWindow::slotReapplyTrackColouring()
                     samples.append(double(m.speedKmh[i]));
                 else if (bySlope && m.hasSlope[i])
                     samples.append(double(m.slopePct[i]));
+                else if (byEle && m.hasEle[i])
+                    samples.append(double(m.eleMeters[i]));
             }
         }
         pct = TrackColourEngine::computePercentiles(samples);
@@ -1031,7 +1099,7 @@ MainWindow::slotReapplyTrackColouring()
             QColor c = TrackColourEngine::generateTrackColour(size_t(i), key, _colourConfig);
             trk->setTrackColor(ColorA(c.redF(), c.greenF(), c.blueF(), 1.0f));
         } else {
-            QColor c = TrackColourEngine::sixBandPalette()[2];
+            QColor c = TrackColourEngine::activeMetricPalette(_colourConfig)[2];
             trk->setTrackColor(ColorA(c.redF(), c.greenF(), c.blueF(), 1.0f));
         }
         trk->applyColourConfig(_colourConfig, pct);
@@ -1080,7 +1148,8 @@ MainWindow::_updateLegendDialog()
             QPixmap pm(16, 16);
             pm.fill(swatch);
             box->setPixmap(pm);
-            box->setFixedSize(16, 16);
+            box->setFixedSize(18, 18);
+            box->setStyleSheet("border: 1px solid #94A3B8;");
             hl->addWidget(box);
         }
         QLabel *lbl = new QLabel(text, row);
@@ -1092,21 +1161,26 @@ MainWindow::_updateLegendDialog()
 
     bool bySpeed = (_colourConfig.mode == TrackColourMode::BySpeed);
     bool bySlope = (_colourConfig.mode == TrackColourMode::BySlope);
+    bool byEle   = (_colourConfig.mode == TrackColourMode::ByElevation);
 
-    if (!bySpeed && !bySlope) {
+    if (!bySpeed && !bySlope && !byEle) {
         addRow(QColor(), "Active Mode: " +
                QString(_colourConfig.mode == TrackColourMode::ByActivityType
                            ? "By Activity Type"
                            : "One Colour per Track (Automatic)"),
                true);
-        addRow(QColor(), "Switch Colouring mode to By Speed or By Slope to inspect percentile/value bands.");
+        addRow(QColor(), "Switch Colouring mode to By Speed, By Slope, or By Elevation to inspect bands.");
         return;
     }
 
-    QString unit = bySpeed ? "km/h" : "%";
-    addRow(QColor(), bySpeed ? "Speed Legend" : "Slope / Grade Legend", true);
+    QString unit = bySpeed ? "km/h" : (bySlope ? "%" : "m");
+    QString title = bySpeed ? "Speed Legend"
+                  : (bySlope ? "Slope / Grade Legend" : "Elevation Legend");
+    if (_colourConfig.rampTheme == MetricRampTheme::RocketPop)
+        title += " (Rocket Pop)";
+    addRow(QColor(), title, true);
 
-    const QVector<QColor> &bands = TrackColourEngine::sixBandPalette();
+    const QVector<QColor> &bands = TrackColourEngine::activeMetricPalette(_colourConfig);
 
     if (_colourConfig.scaleMode == MetricScaleMode::CollectionPercentiles) {
         if (_lastPercentiles.sampleCount == 0) {
@@ -1123,8 +1197,10 @@ MainWindow::_updateLegendDialog()
             addRow(bands[5], QString("> P90 (> %1 %2)").arg(fmt(_lastPercentiles.p90), unit));
         }
     } else {
-        double lo = bySpeed ? _colourConfig.minSpeedKmh : _colourConfig.minSlopePct;
-        double hi = bySpeed ? _colourConfig.maxSpeedKmh : _colourConfig.maxSlopePct;
+        double lo = bySpeed ? _colourConfig.minSpeedKmh
+                            : (bySlope ? _colourConfig.minSlopePct : _colourConfig.minEleMeters);
+        double hi = bySpeed ? _colourConfig.maxSpeedKmh
+                            : (bySlope ? _colourConfig.maxSlopePct : _colourConfig.maxEleMeters);
         addRow(QColor(), QString("(Absolute range: %1 to %2 %3)")
                              .arg(lo, 0, 'f', 1)
                              .arg(hi, 0, 'f', 1)
@@ -1583,8 +1659,6 @@ MainWindow::slotTimeChanged(double mapSeconds)
         bool done = enabled && (dur > 0) && (mapSeconds >= double(dur) - 0.5);
         if (done) {
             if (!badge->isVisible()) {
-                badge->move(qMax(4, _glWidget->width() - badge->width() - 12),
-                            qMax(4, _glWidget->height() - badge->height() - 12));
                 badge->show();
                 badge->raise();
             }
