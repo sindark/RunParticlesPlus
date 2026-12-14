@@ -265,7 +265,6 @@ TrackLayer::appendBatchSegments(int lodLevel,
         return;
 
     QVector<QVector4D> ptData = _buildPointData(*src);
-    // ptData has size src->size() + 2 (sentinels at index 0 and last)
     if (ptData.size() < int(src->size()) + 2)
         return;
 
@@ -372,7 +371,8 @@ TrackLayer::draw(uint pass, const ViewCtx &viewCtx, const TimeCtx &timeCtx)
         float thickness = selected ? float(_trackWidth * 2) : float(_trackWidth);
         bool usePointColor = !selected &&
             (_colourConfig.mode == TrackColourMode::BySpeed ||
-             _colourConfig.mode == TrackColourMode::BySlope);
+             _colourConfig.mode == TrackColourMode::BySlope ||
+             _colourConfig.mode == TrackColourMode::ByElevation);
 
         QMatrix4x4 mvp = viewCtx.getProjection();
         MapPoint w2c = viewCtx.getWorldToCamera() + _positionOffset;
@@ -476,6 +476,7 @@ TrackLayer::_buildPointData(const Path &path)
 
     bool bySpeed = (_colourConfig.mode == TrackColourMode::BySpeed);
     bool bySlope = (_colourConfig.mode == TrackColourMode::BySlope);
+    bool byEle   = (_colourConfig.mode == TrackColourMode::ByElevation);
 
     int prevRawIdx = 0;
     const int nPath = int(path.size());
@@ -507,12 +508,21 @@ TrackLayer::_buildPointData(const Path &path)
 
         QColor col = QColor::fromRgbF(_trackColor.r, _trackColor.g,
                                       _trackColor.b, _trackColor.a);
-        if (nRaw > 0 && (bySpeed || bySlope)) {
-            double val = bySpeed ? double(m.speedKmh[rawIdx])
-                                 : double(m.slopePct[rawIdx]);
-            bool valid = bySpeed ? m.hasSpeed[rawIdx] : m.hasSlope[rawIdx];
+        if (nRaw > 0 && (bySpeed || bySlope || byEle)) {
+            double val = 0.0;
+            bool valid = false;
+            if (bySpeed) {
+                val = double(m.speedKmh[rawIdx]);
+                valid = m.hasSpeed[rawIdx];
+            } else if (bySlope) {
+                val = double(m.slopePct[rawIdx]);
+                valid = m.hasSlope[rawIdx];
+            } else {
+                val = double(m.eleMeters[rawIdx]);
+                valid = m.hasEle[rawIdx];
+            }
             col = TrackColourEngine::colourForMetricValue(
-                val, valid, _colourConfig, _percentiles, bySpeed);
+                val, valid, _colourConfig, _percentiles, _colourConfig.mode);
         }
 
         QVector4D item(float(col.redF()),
