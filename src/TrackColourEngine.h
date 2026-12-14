@@ -19,7 +19,8 @@ enum class TrackColourMode {
     ByActivityType = 0,
     OneColourPerTrack = 1,
     BySpeed = 2,
-    BySlope = 3
+    BySlope = 3,
+    ByElevation = 4
 };
 
 enum class TrackColourTheme {
@@ -42,6 +43,11 @@ enum class RampStyle {
     SmoothGradient = 1
 };
 
+enum class MetricRampTheme {
+    ClassicRainbow = 0,
+    RocketPop = 1
+};
+
 struct TrackColourConfig {
     TrackColourMode mode = TrackColourMode::ByActivityType;
     TrackColourTheme theme = TrackColourTheme::Distinct;
@@ -49,13 +55,16 @@ struct TrackColourConfig {
     bool deterministicByName = true;
     MetricScaleMode scaleMode = MetricScaleMode::CollectionPercentiles;
     RampStyle rampStyle = RampStyle::DiscreteBands;
+    MetricRampTheme rampTheme = MetricRampTheme::ClassicRainbow;
     double minSpeedKmh = 0.0;
     double maxSpeedKmh = 30.0;
     double minSlopePct = -8.0;
     double maxSlopePct = 8.0;
+    double minEleMeters = 75.0;
+    double maxEleMeters = 180.0;
     bool gapFilterEnabled = true;
     double gapThresholdMeters = 300.0;
-    bool breakOnTrackSegment = true;
+    bool breakOnTrackSegment = false;
     bool hideParticlesInGaps = false;
 
     static TrackColourConfig load()
@@ -72,10 +81,14 @@ struct TrackColourConfig {
             qs.value("colouring/scaleMode", int(MetricScaleMode::CollectionPercentiles)).toInt());
         c.rampStyle = static_cast<RampStyle>(
             qs.value("colouring/rampStyle", int(RampStyle::DiscreteBands)).toInt());
+        c.rampTheme = static_cast<MetricRampTheme>(
+            qs.value("colouring/rampTheme", int(MetricRampTheme::ClassicRainbow)).toInt());
         c.minSpeedKmh = qs.value("colouring/minSpeedKmh", 0.0).toDouble();
         c.maxSpeedKmh = qs.value("colouring/maxSpeedKmh", 30.0).toDouble();
         c.minSlopePct = qs.value("colouring/minSlopePct", -8.0).toDouble();
         c.maxSlopePct = qs.value("colouring/maxSlopePct", 8.0).toDouble();
+        c.minEleMeters = qs.value("colouring/minEleMeters", 75.0).toDouble();
+        c.maxEleMeters = qs.value("colouring/maxEleMeters", 180.0).toDouble();
         c.gapFilterEnabled = qs.value("tracks/gapFilterEnabled", true).toBool();
         c.gapThresholdMeters = qs.value("tracks/gapThresholdMetersV2", 300.0).toDouble();
         c.breakOnTrackSegment = qs.value("tracks/breakOnTrackSegmentV2", false).toBool();
@@ -92,10 +105,13 @@ struct TrackColourConfig {
         qs.setValue("colouring/deterministicByName", deterministicByName);
         qs.setValue("colouring/scaleMode", int(scaleMode));
         qs.setValue("colouring/rampStyle", int(rampStyle));
+        qs.setValue("colouring/rampTheme", int(rampTheme));
         qs.setValue("colouring/minSpeedKmh", minSpeedKmh);
         qs.setValue("colouring/maxSpeedKmh", maxSpeedKmh);
         qs.setValue("colouring/minSlopePct", minSlopePct);
         qs.setValue("colouring/maxSlopePct", maxSlopePct);
+        qs.setValue("colouring/minEleMeters", minEleMeters);
+        qs.setValue("colouring/maxEleMeters", maxEleMeters);
         qs.setValue("tracks/gapFilterEnabled", gapFilterEnabled);
         qs.setValue("tracks/gapThresholdMetersV2", gapThresholdMeters);
         qs.setValue("tracks/breakOnTrackSegmentV2", breakOnTrackSegment);
@@ -120,6 +136,8 @@ struct RawTrackMetrics {
     QVector<bool> hasSpeed;
     QVector<float> slopePct;
     QVector<bool> hasSlope;
+    QVector<float> eleMeters;
+    QVector<bool> hasEle;
 };
 
 namespace TrackColourEngine {
@@ -154,6 +172,8 @@ inline RawTrackMetrics computeRawMetrics(const Track *track,
     m.hasSpeed.resize(n);
     m.slopePct.resize(n);
     m.hasSlope.resize(n);
+    m.eleMeters.resize(n);
+    m.hasEle.resize(n);
 
     time_t startSec = pts.first().time;
     m.relTime[0] = 0.0f;
@@ -205,8 +225,24 @@ inline RawTrackMetrics computeRawMetrics(const Track *track,
         if (!pts[i].hasEle) {
             m.slopePct[i] = 0.0f;
             m.hasSlope[i] = false;
+            m.eleMeters[i] = 0.0f;
+            m.hasEle[i] = false;
             continue;
         }
+
+        double eleSum = pts[i].ele;
+        int eleCnt = 1;
+        if (i > 0 && !m.isGap[i] && pts[i - 1].hasEle) {
+            eleSum += pts[i - 1].ele;
+            ++eleCnt;
+        }
+        if (i + 1 < n && !m.isGap[i + 1] && pts[i + 1].hasEle) {
+            eleSum += pts[i + 1].ele;
+            ++eleCnt;
+        }
+        m.eleMeters[i] = float(eleSum / eleCnt);
+        m.hasEle[i] = true;
+
         int left = i;
         int right = i;
         double spanLeft = 0.0;
@@ -275,36 +311,69 @@ inline const QVector<QColor>& sixBandPalette()
     return kBands;
 }
 
+inline const QVector<QColor>& rocketPopSixBandPalette()
+{
+    static const QVector<QColor> kBands = {
+        QColor("#1D4ED8"), // < P10 (Deep Blue)
+        QColor("#3B82F6"), // P10-P25 (Blue)
+        QColor("#DBEAFE"), // P25-P50 (Ice Blue-White)
+        QColor("#FEE2E2"), // P50-P75 (Ice Red-White)
+        QColor("#EF4444"), // P75-P90 (Red)
+        QColor("#B91C1C")  // > P90 (Deep Red)
+    };
+    return kBands;
+}
+
+inline const QVector<QColor>& activeMetricPalette(const TrackColourConfig &cfg)
+{
+    return (cfg.rampTheme == MetricRampTheme::RocketPop)
+        ? rocketPopSixBandPalette()
+        : sixBandPalette();
+}
+
 inline QColor unknownDataColour()
 {
     return QColor("#8D99AE");
 }
 
-inline QColor interpolateRamp(double t)
+inline QColor lerpColour(const QColor &a, const QColor &b, double f)
 {
-    const QVector<QColor> &bands = sixBandPalette();
-    double u = std::clamp(t, 0.0, 1.0) * (bands.size() - 1);
-    int idx = std::min(int(std::floor(u)), int(bands.size()) - 2);
-    double f = u - idx;
-    const QColor &a = bands[idx];
-    const QColor &b = bands[idx + 1];
+    double u = std::clamp(f, 0.0, 1.0);
     return QColor::fromRgbF(
-        a.redF() * (1.0 - f) + b.redF() * f,
-        a.greenF() * (1.0 - f) + b.greenF() * f,
-        a.blueF() * (1.0 - f) + b.blueF() * f,
+        a.redF() * (1.0 - u) + b.redF() * u,
+        a.greenF() * (1.0 - u) + b.greenF() * u,
+        a.blueF() * (1.0 - u) + b.blueF() * u,
         1.0);
+}
+
+inline QColor interpolateRamp(double t, const TrackColourConfig &cfg)
+{
+    double clamped = std::clamp(t, 0.0, 1.0);
+    if (cfg.rampTheme == MetricRampTheme::RocketPop) {
+        const QColor blue("#1D4ED8");
+        const QColor white("#FFFFFF");
+        const QColor red("#DC2626");
+        if (clamped <= 0.5)
+            return lerpColour(blue, white, clamped * 2.0);
+        return lerpColour(white, red, (clamped - 0.5) * 2.0);
+    }
+
+    const QVector<QColor> &bands = sixBandPalette();
+    double u = clamped * (bands.size() - 1);
+    int idx = std::min(int(std::floor(u)), int(bands.size()) - 2);
+    return lerpColour(bands[idx], bands[idx + 1], u - idx);
 }
 
 inline QColor colourForMetricValue(double value,
                                    bool valid,
                                    const TrackColourConfig &cfg,
                                    const MetricPercentiles &pct,
-                                   bool isSpeed)
+                                   TrackColourMode mode)
 {
     if (!valid)
         return unknownDataColour();
 
-    const QVector<QColor> &bands = sixBandPalette();
+    const QVector<QColor> &bands = activeMetricPalette(cfg);
 
     if (cfg.scaleMode == MetricScaleMode::CollectionPercentiles && pct.sampleCount > 0) {
         if (cfg.rampStyle == RampStyle::DiscreteBands) {
@@ -316,21 +385,38 @@ inline QColor colourForMetricValue(double value,
             return bands[5];
         } else {
             double t = 0.5;
-            if (pct.p90 > pct.p10 + 1e-6) {
+            if (cfg.rampTheme == MetricRampTheme::RocketPop) {
+                if (value <= pct.p50) {
+                    t = (pct.p50 > pct.p10 + 1e-6)
+                        ? 0.5 * std::clamp((value - pct.p10) / (pct.p50 - pct.p10), 0.0, 1.0)
+                        : 0.5;
+                } else {
+                    t = (pct.p90 > pct.p50 + 1e-6)
+                        ? 0.5 + 0.5 * std::clamp((value - pct.p50) / (pct.p90 - pct.p50), 0.0, 1.0)
+                        : 0.5;
+                }
+            } else if (pct.p90 > pct.p10 + 1e-6) {
                 t = (value - pct.p10) / (pct.p90 - pct.p10);
             }
-            return interpolateRamp(t);
+            return interpolateRamp(t, cfg);
         }
     }
 
-    double lo = isSpeed ? cfg.minSpeedKmh : cfg.minSlopePct;
-    double hi = isSpeed ? cfg.maxSpeedKmh : cfg.maxSlopePct;
+    double lo = cfg.minSpeedKmh;
+    double hi = cfg.maxSpeedKmh;
+    if (mode == TrackColourMode::BySlope) {
+        lo = cfg.minSlopePct;
+        hi = cfg.maxSlopePct;
+    } else if (mode == TrackColourMode::ByElevation) {
+        lo = cfg.minEleMeters;
+        hi = cfg.maxEleMeters;
+    }
     double t = (hi > lo + 1e-6) ? std::clamp((value - lo) / (hi - lo), 0.0, 1.0) : 0.5;
     if (cfg.rampStyle == RampStyle::DiscreteBands) {
         int bandIdx = std::min(int(std::floor(t * bands.size())), int(bands.size()) - 1);
         return bands[bandIdx];
     }
-    return interpolateRamp(t);
+    return interpolateRamp(t, cfg);
 }
 
 inline QColor generateTrackColour(size_t trackIndex,
