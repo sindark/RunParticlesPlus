@@ -1298,19 +1298,19 @@ MainWindow::_updateLegendDialog()
                 plainLines << sub;
                 const auto fmt = [&](double v) { return QString::number(v, 'f', 1); };
                 if (_colourConfig.rampStyle == RampStyle::SmoothGradient && isRocketPop) {
-                    QString note = QString("Smooth gradient: Blue (%1 %4) -> White (%2 %4) -> Red (%3 %4)")
+                    QString note = QString("Smooth gradient: Blue (%1 %4) → White (%2 %4) → Red (%3 %4)")
                                        .arg(fmt(_lastPercentiles.p10), fmt(_lastPercentiles.p50),
                                             fmt(_lastPercentiles.p90), unit);
                     addRow(QColor(), note);
                     plainLines << note;
                 }
                 const QStringList rows = {
-                    QString("< P10 (< %1 %2)").arg(fmt(_lastPercentiles.p10), unit),
+                    QString("Under P10 (under %1 %2)").arg(fmt(_lastPercentiles.p10), unit),
                     QString("P10–P25 (%1–%2 %3)").arg(fmt(_lastPercentiles.p10), fmt(_lastPercentiles.p25), unit),
                     QString("P25–P50 (%1–%2 %3)").arg(fmt(_lastPercentiles.p25), fmt(_lastPercentiles.p50), unit),
                     QString("P50–P75 (%1–%2 %3)").arg(fmt(_lastPercentiles.p50), fmt(_lastPercentiles.p75), unit),
                     QString("P75–P90 (%1–%2 %3)").arg(fmt(_lastPercentiles.p75), fmt(_lastPercentiles.p90), unit),
-                    QString("> P90 (> %1 %2)").arg(fmt(_lastPercentiles.p90), unit)
+                    QString("Over P90 (over %1 %2)").arg(fmt(_lastPercentiles.p90), unit)
                 };
                 for (int i = 0; i < 6; ++i) {
                     addRow(bands[i], rows[i]);
