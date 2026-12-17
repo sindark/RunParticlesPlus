@@ -24,6 +24,7 @@
 
 #include "AddLayersCommand.h"
 #include "EditLayerCommand.h"
+#include "GLUtil.h"
 #include "MapFileIO.h"
 #include "OsmLayer.h"
 #include "OsmTileSource.h"
@@ -59,6 +60,83 @@ static void arrangeWindowsNonOverlapping(QWidget *glWidget,
     layerList->setGeometry(leftX, topY, leftW, fullH);
     glWidget->setGeometry(rightX, topY, rightW, mapH);
     playback->setGeometry(rightX, playY, rightW, playH);
+}
+
+static void setupMarkersMenu(QMenuBar *menuBar, GLWidget *glWidget, QObject *parent)
+{
+    QMenu *markerMenu = menuBar->addMenu("Markers");
+    QActionGroup *typeGroup = new QActionGroup(parent);
+    typeGroup->setExclusive(true);
+
+    GLUtil::MarkerType currentType = GLUtil::markerType();
+    float currentScale = GLUtil::markerSizeScale();
+
+    struct MarkerItem { GLUtil::MarkerType type; const char *label; };
+    const MarkerItem items[] = {
+        { GLUtil::MarkerType::ClassicDot,    "Classic Dot (With Rim)" },
+        { GLUtil::MarkerType::GlowSpark,     "Soft Glowing Spark" },
+        { GLUtil::MarkerType::Diamond,       "Diamond" },
+        { GLUtil::MarkerType::UnionFlowBike, "Union Flow Dutch Bike (Cobalt Blue)" },
+        { GLUtil::MarkerType::Walker,        "Walker" },
+        { GLUtil::MarkerType::None,          "None (Trails Only)" }
+    };
+    for (const auto &item : items) {
+        QAction *act = new QAction(item.label, parent);
+        act->setCheckable(true);
+        act->setData(int(item.type));
+        if (currentType == item.type)
+            act->setChecked(true);
+        typeGroup->addAction(act);
+        markerMenu->addAction(act);
+    }
+    QObject::connect(typeGroup, &QActionGroup::triggered, parent, [glWidget](QAction *act) {
+        if (!act)
+            return;
+        GLUtil::MarkerType t = static_cast<GLUtil::MarkerType>(act->data().toInt());
+        QSettings().setValue("markers/type", int(t));
+        GLUtil::setMarkerSettings(t, GLUtil::markerSizeScale());
+        glWidget->update();
+    });
+
+    markerMenu->addSeparator();
+    QMenu *sizeMenu = markerMenu->addMenu("Marker Size");
+    QActionGroup *sizeGroup = new QActionGroup(parent);
+    sizeGroup->setExclusive(true);
+
+    struct SizeItem { float scale; const char *label; };
+    const SizeItem sizes[] = {
+        { 0.7f, "Small (0.7x)" },
+        { 1.0f, "Normal (1.0x)" },
+        { 1.5f, "Medium-Large (1.5x)" },
+        { 2.2f, "Large (2.2x)" },
+        { 3.0f, "Extra Large (3.0x)" }
+    };
+    int closestIdx = 1;
+    float bestDiff = 100.0f;
+    for (int i = 0; i < 5; ++i) {
+        float diff = qAbs(sizes[i].scale - currentScale);
+        if (diff < bestDiff) {
+            bestDiff = diff;
+            closestIdx = i;
+        }
+    }
+    for (int i = 0; i < 5; ++i) {
+        QAction *act = new QAction(sizes[i].label, parent);
+        act->setCheckable(true);
+        act->setData(sizes[i].scale);
+        if (i == closestIdx)
+            act->setChecked(true);
+        sizeGroup->addAction(act);
+        sizeMenu->addAction(act);
+    }
+    QObject::connect(sizeGroup, &QActionGroup::triggered, parent, [glWidget](QAction *act) {
+        if (!act)
+            return;
+        float s = act->data().toFloat();
+        QSettings().setValue("markers/sizeScale", s);
+        GLUtil::setMarkerSettings(GLUtil::markerType(), s);
+        glWidget->update();
+    });
 }
 
 class FinishedBadgeFilter : public QObject
@@ -269,9 +347,10 @@ MainWindow::MainWindow(QWidget * parent,
     connect(_centreOnTorontoAction, &QAction::triggered,
             this, &MainWindow::slotCentreOnToronto);
 
-    /* Basemap and Track Colouring menus */
+    /* Basemap, Track Colouring, and Markers menus */
     _setupBasemapMenu();
     _setupTrackColouringMenu();
+    setupMarkersMenu(_menuBar, _glWidget, this);
 
     /* Window menu */
     QMenu *_windowMenu = _menuBar->addMenu("Window");
@@ -1201,8 +1280,11 @@ MainWindow::_updateLegendDialog()
 
         const QVector<QColor> &bands = TrackColourEngine::activeMetricPalette(_colourConfig);
         const QStringList bandNames = isRocketPop
-            ? QStringList{"🟦 Deep Blue", "🟦 Blue", "⬜ Ice Blue-White", "⬜ Ice Red-White", "🟥 Red", "🟥 Deep Red"}
-            : QStringList{"🟪 Indigo", "🟦 Blue", "🟩 Green", "🟨 Yellow", "🟧 Orange", "🟥 Red"};
+            ? QStringList{"Deep Blue", "Blue", "Ice Blue-White", "Ice Red-White", "Red", "Deep Red"}
+            : QStringList{"Indigo", "Blue", "Green", "Yellow", "Orange", "Red"};
+        const QStringList bandEmoji = isRocketPop
+            ? QStringList{"🟦", "🟦", "⬜", "⬜", "🟥", "🟥"}
+            : QStringList{"🟪", "🟦", "🟩", "🟨", "🟧", "🟥"};
 
         if (_colourConfig.scaleMode == MetricScaleMode::CollectionPercentiles) {
             if (_lastPercentiles.sampleCount == 0) {
@@ -1216,7 +1298,7 @@ MainWindow::_updateLegendDialog()
                 plainLines << sub;
                 const auto fmt = [&](double v) { return QString::number(v, 'f', 1); };
                 if (_colourConfig.rampStyle == RampStyle::SmoothGradient && isRocketPop) {
-                    QString note = QString("Smooth gradient: Blue (%1 %4) → White (%2 %4) → Red (%3 %4)")
+                    QString note = QString("Smooth gradient: Blue (%1 %4) -> White (%2 %4) -> Red (%3 %4)")
                                        .arg(fmt(_lastPercentiles.p10), fmt(_lastPercentiles.p50),
                                             fmt(_lastPercentiles.p90), unit);
                     addRow(QColor(), note);
@@ -1232,7 +1314,7 @@ MainWindow::_updateLegendDialog()
                 };
                 for (int i = 0; i < 6; ++i) {
                     addRow(bands[i], rows[i]);
-                    plainLines << QString("%1: %2").arg(bandNames[i], rows[i]);
+                    plainLines << QString("%1 %2: %3").arg(bandEmoji[i], bandNames[i], rows[i]);
                 }
             }
         } else {
@@ -1255,7 +1337,7 @@ MainWindow::_updateLegendDialog()
                                 .arg(b, 0, 'f', 1)
                                 .arg(unit);
                 addRow(bands[i], r);
-                plainLines << QString("%1: %2").arg(bandNames[i], r);
+                plainLines << QString("%1 %2: %3").arg(bandEmoji[i], bandNames[i], r);
             }
         }
         addRow(TrackColourEngine::unknownDataColour(), "Unknown / No data");
