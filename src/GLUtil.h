@@ -1,11 +1,3 @@
-//
-//  GLUtil.h
-//  RunParticles
-//
-//  Small helpers for drawing simple shapes with the OpenGL 4.1 core profile.
-//  All functions require the GLWidget's context to be current.
-//
-
 #ifndef GLUTIL_H
 #define GLUTIL_H
 
@@ -13,31 +5,42 @@
 #include <QOpenGLFunctions_4_1_Core>
 #include <QVector4D>
 
+#include "Types.h"
+
 class ViewCtx;
 
 namespace GLUtil
 {
-    /* OpenGL functions for the current context. */
+    enum class MarkerType {
+        ClassicDot = 0,
+        GlowSpark = 1,
+        Diamond = 2,
+        UnionFlowBike = 3,
+        Walker = 4,
+        None = 5
+    };
+
     QOpenGLFunctions_4_1_Core* gl();
 
-    /*
-     * Draws the unit square (0,0)-(1,1) with texture coordinates running from
-     * (0,0) at the top left to (1,1) at the bottom left. The caller must bind
-     * a program that has the "quad.vert" vertex shader.
-     */
     void drawUnitQuad();
 
     void drawCircle(const QMatrix4x4 &mvp, const QVector4D &color,
                     float radius, bool filled);
 
+    void setMarkerSettings(MarkerType type, float sizeScale);
+
+    MarkerType markerType();
+
+    float markerSizeScale();
+
     void beginCircleBatch(const ViewCtx &viewCtx);
 
     void queueCircle(double worldX, double worldY, float radius,
-                     const QVector4D &color);
+                     const QVector4D &color, float dirX = 1.0f);
 
     bool inCircleBatch();
 
     void endCircleBatch();
-};
+}
 
 #endif
