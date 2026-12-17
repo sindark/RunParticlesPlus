@@ -652,10 +652,15 @@ TrackLayer::_drawParticle(const ViewCtx &viewCtx, const TimeCtx &timeCtx)
 
     auto nextIt = it + 1;
     MapPoint relPos = it->pos;
+    float dirX = 1.0f;
     if (nextIt != _path_hi.end()) {
         if (_colourConfig.hideParticlesInGaps &&
             _hasGapInTimeSpan(it->time, nextIt->time))
             return;
+
+        double dx = nextIt->pos.x - it->pos.x;
+        if (std::abs(dx) > 0.5)
+            dirX = (dx >= 0.0) ? 1.0f : -1.0f;
 
         float span = nextIt->time - it->time;
         float frac = (span > 1e-5f) ? std::clamp((t - it->time) / span, 0.0f, 1.0f) : 0.0f;
@@ -665,7 +670,7 @@ TrackLayer::_drawParticle(const ViewCtx &viewCtx, const TimeCtx &timeCtx)
     MapPoint worldPos = _positionOffset + relPos;
     const BoundingBox &vp = viewCtx.getBoundingBox();
     if (vp.valid()) {
-        double pad = viewCtx.getResolution() * 12.0;
+        double pad = viewCtx.getResolution() * 16.0;
         if (worldPos.x < vp.upperLeft.x - pad || worldPos.x > vp.lowerRight.x + pad ||
             worldPos.y > vp.upperLeft.y + pad || worldPos.y < vp.lowerRight.y - pad) {
             return;
@@ -680,7 +685,7 @@ TrackLayer::_drawParticle(const ViewCtx &viewCtx, const TimeCtx &timeCtx)
 
     float radius = float(viewCtx.getResolution() * (selected ? 8.0 : 5.0));
     if (GLUtil::inCircleBatch()) {
-        GLUtil::queueCircle(worldPos.x, worldPos.y, radius, pColor);
+        GLUtil::queueCircle(worldPos.x, worldPos.y, radius, pColor, dirX);
     } else {
         MapPoint w2c = viewCtx.getWorldToCamera() + worldPos;
         QMatrix4x4 mvp = viewCtx.getProjection();
