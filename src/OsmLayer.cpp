@@ -1,267 +1,92 @@
-/*
- *  OsmLayer.cpp
- *  RunParticles
- *
- *  Created by Doug Letterman on 3/21/13.
- *  Copyright 2013 Doug Letterman. All rights reserved.
- *
- */
-
 #include "OsmLayer.h"
 
-#include <QDir>
+#include <stdio.h>
+
+#include <QDebug>
 #include <QFont>
 #include <QFontMetrics>
-#include <QGuiApplication>
-#include <QImage>
-#include <QImageReader>
-#include <QNetworkAccessManager>
-#include <QNetworkReply>
-#include <QNetworkRequest>
-#include <QOpenGLBuffer>
-#include <QOpenGLFunctions_4_1_Core>
-#include <QOpenGLShaderProgram>
-#include <QOpenGLTexture>
-#include <QOpenGLVertexArrayObject>
+#include <QMatrix4x4>
 #include <QPainter>
-#include <QRect>
 #include <QSettings>
-#include <QUrl>
-#include <QtMath>
-
-#include <algorithm>
-#include <cmath>
-#include <set>
+#include <QVector4D>
+#include <QtGlobal>
 
 #include "GLUtil.h"
-#include "OsmTileSource.h"
-#include "Projection.h"
-#include "Singleton.h"
-#include "ViewCtx.h"
+#include "Util.h"
 
-static const double EARTH_RADIUS_M = 6378137.0;
-static const double EARTH_CIRCUMFERENCE_M = 2.0 * M_PI * EARTH_RADIUS_M;
-static const double ORIGIN_SHIFT_M = EARTH_CIRCUMFERENCE_M / 2.0;
+#define MAXLAT 85.0511287798066
+#define MAXLON 180.0
 
-// Maximum cached tile textures kept in memory
-static const int MAX_CACHED_TILES = 384;
-
-namespace {
-
-class TextureShader
+OsmLayer::OsmLayer() : Layer(),
+    _tileSource(new OsmTileSource()),
+    _worldSize(0.0),
+    _tileSize(1.0),
+    _currentZoom(0),
+    _lastZoom(0),
+    _numEdgeTiles(1),
+    _lastResolution(-1.0),
+    _shader(new QOpenGLShaderProgram),
+    _labelShader(new QOpenGLShaderProgram),
+    _isSetup(false),
+    _labelAscent(0.0f),
+    _colorModeOverride(-1),
+    _brightness(1.0f)
 {
-public:
-    QOpenGLShaderProgram *program = nullptr;
-    int mvpUniform = -1;
-    int alphaUniform = -1;
-    int colorModeUniform = -1;
-    int brightnessUniform = -1;
-    int texUniform = -1;
-
-    static TextureShader* instance()
-    {
-        static TextureShader *s_inst = new TextureShader();
-        return s_inst;
-    }
-
-    bool ensureInit()
-    {
-        if (program)
-            return true;
-        program = new QOpenGLShaderProgram();
-        if (!program->addShaderFromSourceFile(QOpenGLShader::Vertex, ":/osmTile.vert")) {
-            qWarning() << "OsmLayer: failed to compile osmTile.vert:" << program->log();
-            delete program;
-            program = nullptr;
-            return false;
-        }
-        if (!program->addShaderFromSourceFile(QOpenGLShader::Fragment, ":/osmTile.frag")) {
-            qWarning() << "OsmLayer: failed to compile osmTile.frag:" << program->log();
-            delete program;
-            program = nullptr;
-            return false;
-        }
-        program->bindAttributeLocation("aPos", 0);
-        program->bindAttributeLocation("aTexCoord", 1);
-        if (!program->link()) {
-            qWarning() << "OsmLayer: failed to link osmTile shader:" << program->log();
-            delete program;
-            program = nullptr;
-            return false;
-        }
-        mvpUniform = program->uniformLocation("uMvp");
-        alphaUniform = program->uniformLocation("uAlpha");
-        colorModeUniform = program->uniformLocation("uColorMode");
-        brightnessUniform = program->uniformLocation("uBrightness");
-        texUniform = program->uniformLocation("uTex");
-        return true;
-    }
-};
-
-class TileQuad
-{
-public:
-    QOpenGLVertexArrayObject *vao = nullptr;
-    QOpenGLBuffer *vbo = nullptr;
-
-    static TileQuad* instance()
-    {
-        static TileQuad *s_inst = new TileQuad();
-        return s_inst;
-    }
-
-    void draw()
-    {
-        if (!vao) {
-            vao = new QOpenGLVertexArrayObject();
-            vbo = new QOpenGLBuffer(QOpenGLBuffer::VertexBuffer);
-            vao->create();
-            vao->bind();
-            vbo->create();
-            vbo->bind();
-            static const float verts[] = {
-                // pos (x, y), texCoord (u, v)
-                0.0f, 0.0f,  0.0f, 1.0f,
-                1.0f, 0.0f,  1.0f, 1.0f,
-                0.0f, 1.0f,  0.0f, 0.0f,
-                1.0f, 1.0f,  1.0f, 0.0f
-            };
-            vbo->allocate(verts, sizeof(verts));
-            QOpenGLFunctions_4_1_Core *f = GLUtil::gl();
-            f->glEnableVertexAttribArray(0);
-            f->glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), nullptr);
-            f->glEnableVertexAttribArray(1);
-            f->glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float),
-                                     reinterpret_cast<void*>(2 * sizeof(float)));
-            vao->release();
-            vbo->release();
-        }
-        vao->bind();
-        GLUtil::gl()->glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-        vao->release();
-    }
-};
-
-} // namespace
-
-class OsmLayer::TileTexture
-{
-public:
-    explicit TileTexture(const QImage &img)
-    {
-        _tex = new QOpenGLTexture(img.convertToFormat(QImage::Format_RGBA8888));
-        _tex->setMinMagFilters(QOpenGLTexture::LinearMipMapLinear, QOpenGLTexture::Linear);
-        _tex->setWrapMode(QOpenGLTexture::ClampToEdge);
-    }
-
-    ~TileTexture()
-    {
-        delete _tex;
-    }
-
-    void draw(const QMatrix4x4 &mvp, float alpha, int colorMode, float brightness)
-    {
-        TextureShader *sh = TextureShader::instance();
-        if (!sh->ensureInit())
-            return;
-        QOpenGLFunctions_4_1_Core *f = GLUtil::gl();
-        sh->program->bind();
-        sh->program->setUniformValue(sh->mvpUniform, mvp);
-        sh->program->setUniformValue(sh->alphaUniform, alpha);
-        sh->program->setUniformValue(sh->colorModeUniform, colorMode);
-        sh->program->setUniformValue(sh->brightnessUniform, brightness);
-        sh->program->setUniformValue(sh->texUniform, 0);
-        f->glActiveTexture(GL_TEXTURE0);
-        _tex->bind();
-        TileQuad::instance()->draw();
-        _tex->release();
-        sh->program->release();
-    }
-
-private:
-    QOpenGLTexture *_tex = nullptr;
-};
-
-OsmLayer::Tile::Tile(int zoom, int x, int y,
-                     const MapPoint &ul, const MapPoint &lr)
-    : _zoom(zoom),
-      _x(x),
-      _y(y),
-      _upperLeft(ul),
-      _lowerRight(lr),
-      _texture(nullptr),
-      _hasImage(false),
-      _failed(false),
-      _lastUsedFrame(0)
-{
-}
-
-OsmLayer::Tile::~Tile()
-{
-    delete _texture;
-    _texture = nullptr;
-}
-
-void
-OsmLayer::Tile::setImage(const QImage &img)
-{
-    _image = img;
-    _hasImage = !img.isNull();
-    _failed = img.isNull();
-}
-
-void
-OsmLayer::Tile::draw(const ViewCtx &viewCtx, int colorMode, float brightness, quint64 frameId)
-{
-    _lastUsedFrame = frameId;
-    if (!_texture && _hasImage) {
-        _texture = new TileTexture(_image);
-        _image = QImage(); // free CPU image once uploaded to GPU
-    }
-    if (!_texture)
-        return;
-
-    MapPoint w2c = viewCtx.getWorldToCamera();
-    double w = std::abs(_lowerRight.x - _upperLeft.x);
-    double h = std::abs(_upperLeft.y - _lowerRight.y);
-    QMatrix4x4 mvp = viewCtx.getProjection();
-    mvp.translate(float(w2c.x + _upperLeft.x), float(w2c.y + _lowerRight.y), 0.f);
-    mvp.scale(float(w), float(h), 1.f);
-    _texture->draw(mvp, 1.0f, colorMode, brightness);
-}
-
-OsmLayer::OsmLayer()
-    : Layer("Basemap"),
-      _colorModeOverride(-1),
-      _brightness(1.0f),
-      _generation(1),
-      _frameCounter(0),
-      _labelTexture(nullptr)
-{
-    _tileSource = new OsmTileSource(this);
-    connect(_tileSource, &OsmTileSource::tileReady,
-            this, &OsmLayer::_onTileReady);
-    connect(_tileSource, &OsmTileSource::tileFailed,
-            this, &OsmLayer::_onTileFailed);
+    connect(_tileSource, SIGNAL(tileReady(OsmIndex)),
+                         SLOT(onTileReady(OsmIndex)));
 
     QSettings qs;
     QString providerId = qs.value("tiles/providerId", "osm_dark").toString();
     QString customUrl = qs.value("tiles/customUrl", "").toString();
     QString apiKey = qs.value("tiles/apiKey", "").toString();
     _colorModeOverride = qs.value("tiles/colorModeOverride", -1).toInt();
-    _brightness = qs.value("tiles/brightness", 1.0f).toFloat();
+    _brightness = qBound(0.1f, qs.value("tiles/brightness", 1.0f).toFloat(), 1.0f);
 
-    if (providerId == "none_black" || providerId == "none_white")
-        providerId = "osm_dark";
-
-    setProvider(providerId, customUrl, apiKey);
+    _tileSource->setProvider(providerId, customUrl, apiKey);
+    _currentCopyright = _tileSource->currentProvider().attribution;
 }
 
 OsmLayer::~OsmLayer()
 {
-    _clearTiles();
-    delete _labelTexture;
-    _labelTexture = nullptr;
+    delete _tileSource;
+    delete _shader;
+    delete _labelShader;
+}
+
+QString
+OsmLayer::name() const
+{
+    return _tileSource->currentProvider().name;
+}
+
+QString
+OsmLayer::sport() const
+{
+    return QString("map");
+}
+
+QDateTime
+OsmLayer::startTime() const
+{
+    return QDateTime();
+}
+
+PassMap
+OsmLayer::passes() const
+{
+    PassMap layers;
+    layers.insert(Pass_BaseMap);
+    return layers;
+}
+
+void
+OsmLayer::project(const Projection &projection)
+{
+    _worldTopLeft = projection.toProjection(LonLat(-MAXLON, MAXLAT));
+    _worldLowerRight = projection.toProjection(LonLat(MAXLON, -MAXLAT));
+    _worldSize = _worldTopLeft.y - _worldLowerRight.y;
+    for (int i = 0; i < numZoomLevels; i++)
+        _resolutions[i] = (_worldSize / (1 << i)) / pixelsPerTile;
 }
 
 void
@@ -269,237 +94,236 @@ OsmLayer::setProvider(const QString &providerId,
                       const QString &customUrl,
                       const QString &apiKey)
 {
-    TileProvider p = OsmTileSource::providerById(providerId);
-    if (providerId == "custom" && !customUrl.trimmed().isEmpty()) {
-        p.urlTemplate = customUrl.trimmed();
-    }
-    if (_provider.id == p.id &&
-        _provider.urlTemplate == p.urlTemplate &&
-        _apiKey == apiKey)
-    {
-        return;
-    }
+    _tileSource->setProvider(providerId, customUrl, apiKey);
+    _tiles.clear();
+    _lastResolution = -1.0;
+    _currentCopyright = _tileSource->currentProvider().attribution;
+    if (_isSetup)
+        _updateCopyrightTexture(_currentCopyright);
+    emit layerUpdated();
+}
 
-    _provider = p;
-    _apiKey = apiKey;
-    ++_generation;
-    _clearTiles();
-    _tileSource->setProvider(_provider, _apiKey);
-    setName(QString("Basemap: %1").arg(_provider.name));
-
-    delete _labelTexture;
-    _labelTexture = nullptr;
-    _initLabelTexture();
-
-    emit layerChanged();
+QString
+OsmLayer::providerId() const
+{
+    return _tileSource->providerId();
 }
 
 void
 OsmLayer::setColorModeOverride(int mode)
 {
     _colorModeOverride = mode;
-    emit layerChanged();
+    emit layerUpdated();
+}
+
+int
+OsmLayer::effectiveColorMode() const
+{
+    if (_colorModeOverride == 0 || _colorModeOverride == 1)
+        return _colorModeOverride;
+    return _tileSource->currentProvider().defaultColorMode;
 }
 
 void
 OsmLayer::setBrightness(float brightness)
 {
-    _brightness = std::clamp(brightness, 0.1f, 1.0f);
-    emit layerChanged();
+    _brightness = qBound(0.1f, brightness, 1.0f);
+    emit layerUpdated();
 }
 
 void
-OsmLayer::draw(const ViewCtx &viewCtx, const TimeCtx &timeCtx)
+OsmLayer::draw(uint pass, const ViewCtx &viewCtx, const TimeCtx&)
 {
-    Q_UNUSED(timeCtx);
-    if (!visible())
+    if (!_visible)
         return;
 
-    ++_frameCounter;
-
-    const BoundingBox bbox = viewCtx.getBoundingBox();
-    if (!bbox.valid())
+    if (pass != Pass_BaseMap)
         return;
 
-    // Choose Web Mercator zoom level matching screen resolution
-    double res = std::max(0.01, viewCtx.getResolution());
-    double targetZoomF = std::log2(EARTH_CIRCUMFERENCE_M / (256.0 * res));
-    int zoom = std::clamp(int(std::round(targetZoomF)), 0, _provider.maxZoom);
+    if (_lastResolution != viewCtx.getResolution()) {
+        _lastResolution = viewCtx.getResolution();
+        uint maxZ = qBound(0, _tileSource->currentProvider().maxZoom,
+                           (int)numZoomLevels - 1);
+        _currentZoom = qMin(_getZoomLevel(viewCtx.getResolution()
+                                          * viewCtx.getDevicePixelRatio()),
+                            maxZ);
+        _numEdgeTiles = pow(2., _currentZoom);
+        _tileSize = _worldSize / _numEdgeTiles;
+    }
 
-    int numTiles = 1 << zoom;
-    double tileMeters = EARTH_CIRCUMFERENCE_M / double(numTiles);
+    BoundingBox viewport = viewCtx.getBoundingBox();
+    unsigned int upperLeftX, upperLeftY, lowerRightX, lowerRightY;
+    _getTileXYAtMapPoint(viewport.upperLeft, &upperLeftX, &upperLeftY);
+    _getTileXYAtMapPoint(viewport.lowerRight, &lowerRightX, &lowerRightY);
 
-    int minX = int(std::floor((bbox.upperLeft.x + ORIGIN_SHIFT_M) / tileMeters));
-    int maxX = int(std::floor((bbox.lowerRight.x + ORIGIN_SHIFT_M) / tileMeters));
-    int minY = int(std::floor((ORIGIN_SHIFT_M - bbox.upperLeft.y) / tileMeters));
-    int maxY = int(std::floor((ORIGIN_SHIFT_M - bbox.lowerRight.y) / tileMeters));
+    if (!_isSetup)
+        _setup();
 
-    minY = std::clamp(minY, 0, numTiles - 1);
-    maxY = std::clamp(maxY, 0, numTiles - 1);
+    int colorMode = effectiveColorMode();
 
-    int colorMode = (_colorModeOverride >= 0) ? _colorModeOverride : _provider.defaultColorMode;
-
-    // Keep track of missing tiles to request after drawing
-    QList<TileKey> toRequest;
-
-    for (int ty = minY; ty <= maxY; ++ty) {
-        for (int txRaw = minX; txRaw <= maxX; ++txRaw) {
-            int tx = ((txRaw % numTiles) + numTiles) % numTiles;
-            double worldLeft  = -ORIGIN_SHIFT_M + double(txRaw) * tileMeters;
-            double worldRight = worldLeft + tileMeters;
-            double worldTop   = ORIGIN_SHIFT_M - double(ty) * tileMeters;
-            double worldBot   = worldTop - tileMeters;
-
-            TileKey key{zoom, tx, ty};
-            auto it = _tiles.find(key);
-            if (it != _tiles.end() && it->second->ready()) {
-                // Draw at unwrapped world coordinates so dateline wrap works
-                Tile tCopy(zoom, tx, ty, MapPoint(worldLeft, worldTop), MapPoint(worldRight, worldBot));
-                Q_UNUSED(tCopy);
-                it->second->setBounds(MapPoint(worldLeft, worldTop), MapPoint(worldRight, worldBot));
-                it->second->draw(viewCtx, colorMode, _brightness, _frameCounter);
+    OsmIndexSet visibleTiles;
+    for (unsigned int x = upperLeftX; x <= lowerRightX + 1 && x < _numEdgeTiles; x++) {
+        for (unsigned int y = upperLeftY; y <= lowerRightY + 1 && y < _numEdgeTiles; y++)
+        {
+            OsmIndex idx(x, y, _currentZoom);
+            visibleTiles.insert(idx);
+            TileMap::iterator foundTile = _tiles.find(idx);
+            if (foundTile == _tiles.end()) {
+                TileRefPtr newTile = std::make_shared<Tile>();
+                newTile->shader = _shader;
+                newTile->index = idx;
+                newTile->upperLeft.x = _worldTopLeft.x +
+                    (_worldSize * ((double)x / (double)_numEdgeTiles));
+                newTile->upperLeft.y = _worldTopLeft.y -
+                    (_worldSize * ((double)y / (double)_numEdgeTiles));
+                newTile->lowerRight.x = newTile->upperLeft.x + _tileSize;
+                newTile->lowerRight.y = newTile->upperLeft.y - _tileSize;
+                _tiles.insert(std::pair<OsmIndex, TileRefPtr>(idx, newTile));
+                _tileSource->getTile(idx);
+                newTile->draw(viewCtx, colorMode, _brightness);
             } else {
-                // Fallback: draw parent tile if cached while loading
-                for (int pz = zoom - 1; pz >= std::max(0, zoom - 4); --pz) {
-                    int shift = zoom - pz;
-                    int px = tx >> shift;
-                    int py = ty >> shift;
-                    TileKey pKey{pz, px, py};
-                    auto pit = _tiles.find(pKey);
-                    if (pit != _tiles.end() && pit->second->ready()) {
-                        double pMeters = EARTH_CIRCUMFERENCE_M / double(1 << pz);
-                        int pWrapOffset = txRaw - tx;
-                        double pLeft = -ORIGIN_SHIFT_M + double(px + (pWrapOffset >> shift)) * pMeters;
-                        double pTop  = ORIGIN_SHIFT_M - double(py) * pMeters;
-                        pit->second->setBounds(MapPoint(pLeft, pTop),
-                                               MapPoint(pLeft + pMeters, pTop - pMeters));
-                        pit->second->draw(viewCtx, colorMode, _brightness, _frameCounter);
-                        break;
-                    }
-                }
-                if (it == _tiles.end() && !_pending.count(key) && !_failed.count(key)) {
-                    toRequest.append(key);
-                }
+                foundTile->second->draw(viewCtx, colorMode, _brightness);
             }
         }
     }
 
-    for (const TileKey &k : toRequest) {
-        _pending.insert(k);
-        _tileSource->requestTile(k.zoom, k.x, k.y, _generation);
-    }
-
-    _pruneCache();
     _drawLabel(viewCtx);
+
+    // clean up tiles we no longer display
+    for (TileMap::iterator i = _tiles.begin(); i != _tiles.end();) {
+        if (visibleTiles.find(i->first) == visibleTiles.end()) {
+            _tileSource->cancelTileRequest(i->first);
+            i = _tiles.erase(i);
+        } else {
+            ++i;
+        }
+    }
 }
 
 BoundingBox
 OsmLayer::getBoundingBox() const
 {
-    return BoundingBox(MapPoint(-ORIGIN_SHIFT_M, ORIGIN_SHIFT_M),
-                       MapPoint(ORIGIN_SHIFT_M, -ORIGIN_SHIFT_M));
-}
-
-bool
-OsmLayer::ready() const
-{
-    return true;
+    return BoundingBox();
 }
 
 MapPoint
 OsmLayer::position() const
 {
-    return MapPoint(0.0, 0.0);
+    return MapPoint(0., 0.);
 }
 
 void
-OsmLayer::_onTileReady(int zoom, int x, int y, quint64 generation, const QImage &image)
+OsmLayer::onTileReady(OsmIndex index)
 {
-    if (generation != _generation)
-        return;
-    TileKey key{zoom, x, y};
-    _pending.erase(key);
-
-    if (image.isNull()) {
-        _failed.insert(key);
-        return;
-    }
-
-    int numTiles = 1 << zoom;
-    double tileMeters = EARTH_CIRCUMFERENCE_M / double(numTiles);
-    double left = -ORIGIN_SHIFT_M + double(x) * tileMeters;
-    double top  = ORIGIN_SHIFT_M - double(y) * tileMeters;
-
-    auto tile = std::make_shared<Tile>(zoom, x, y,
-                                       MapPoint(left, top),
-                                       MapPoint(left + tileMeters, top - tileMeters));
-    tile->setImage(image);
-    _tiles[key] = tile;
-
-    emit layerChanged();
-}
-
-void
-OsmLayer::_onTileFailed(int zoom, int x, int y, quint64 generation)
-{
-    if (generation != _generation)
-        return;
-    TileKey key{zoom, x, y};
-    _pending.erase(key);
-    _failed.insert(key);
-}
-
-void
-OsmLayer::_pruneCache()
-{
-    if (int(_tiles.size()) <= MAX_CACHED_TILES)
-        return;
-
-    std::vector<std::pair<quint64, TileKey>> lru;
-    lru.reserve(_tiles.size());
-    for (const auto &kv : _tiles) {
-        lru.emplace_back(kv.second->lastUsedFrame(), kv.first);
-    }
-    std::sort(lru.begin(), lru.end(),
-              [](const auto &a, const auto &b) { return a.first < b.first; });
-
-    int removeCount = int(_tiles.size()) - MAX_CACHED_TILES;
-    for (int i = 0; i < removeCount; ++i) {
-        _tiles.erase(lru[i].second);
+    TileMap::iterator i = _tiles.find(index);
+    if (i != _tiles.end()) {
+        if (_tileSource->hasFinishedTile(index)) {
+            i->second->setImage(_tileSource->retrieveFinishedTile(index));
+            emit layerUpdated();
+        }
     }
 }
 
-void
-OsmLayer::_clearTiles()
+OsmLayer::Tile::Tile() :
+    shader(NULL)
 {
-    _tiles.clear();
-    _pending.clear();
-    _failed.clear();
 }
 
 void
-OsmLayer::_initLabelTexture()
+OsmLayer::Tile::draw(const ViewCtx &viewCtx, int colorMode, float brightness)
 {
-    if (_provider.attribution.isEmpty())
+    if (!texture && image.isNull())
         return;
+    if (!texture) {
+        texture.reset(new QOpenGLTexture(image.convertToFormat(
+                                            QImage::Format_RGBA8888),
+                                         QOpenGLTexture::DontGenerateMipMaps));
+        texture->setMinMagFilters(QOpenGLTexture::Linear,
+                                  QOpenGLTexture::Linear);
+        texture->setWrapMode(QOpenGLTexture::ClampToEdge);
+        image = QImage(); // the GPU has its own copy now
+    }
+    MapPoint w2c = viewCtx.getWorldToCamera();
+    texture->bind(0);
+    shader->bind();
+    shader->setUniformValue("tex0", 0);
+    shader->setUniformValue("uColorMode", colorMode);
+    shader->setUniformValue("uBrightness", brightness);
+    _drawQuad(viewCtx, w2c + upperLeft, w2c + lowerRight);
+    texture->release();
+    shader->release();
+}
 
-    QFont font("Helvetica", 11);
-    QFontMetrics fm(font);
-    QRect textRect = fm.boundingRect(_provider.attribution);
-    int w = std::max(16, textRect.width() + 14);
-    int h = std::max(16, textRect.height() + 8);
-    _labelSize = QSize(w, h);
+void
+OsmLayer::Tile::_drawQuad(const ViewCtx &viewCtx, const MapPoint &upperLeft,
+                          const MapPoint &lowerRight)
+{
+    QMatrix4x4 mvp = viewCtx.getProjection();
+    mvp.translate(float(upperLeft.x), float(lowerRight.y), 0.f);
+    float width = lowerRight.x - upperLeft.x;
+    mvp.scale(width, width, 1.0f);
+    shader->setUniformValue("mvp", mvp);
+    GLUtil::drawUnitQuad();
+}
 
-    QImage img(w, h, QImage::Format_RGBA8888);
-    img.fill(QColor(0, 0, 0, 140));
-    QPainter p(&img);
-    p.setRenderHint(QPainter::TextAntialiasing);
-    p.setFont(font);
-    p.setPen(QColor(240, 240, 240, 235));
-    p.drawText(QRect(0, 0, w, h), Qt::AlignCenter, _provider.attribution);
-    p.end();
+void
+OsmLayer::Tile::setImage(const QImage &newImage)
+{
+    image = newImage;
+    texture.reset();
+}
 
-    _labelTexture = new TileTexture(img);
+uint
+OsmLayer::_getZoomLevel(double resolution) const
+{
+    uint i;
+    uint maxZ = qBound(0, _tileSource->currentProvider().maxZoom,
+                       (int)numZoomLevels - 1);
+    for (i = 1; i <= maxZ && resolution < _resolutions[i]; i++) {}
+    return qMin(i, maxZ);
+}
+
+void
+OsmLayer::_updateCopyrightTexture(const QString &text)
+{
+    QString copyright = text.isEmpty() ? QString("Basemap") : text;
+    QFont font("Monaco", 80);
+    font.setStyleHint(QFont::Monospace);
+    QFontMetrics metrics(font);
+    int width = qMax(1, metrics.horizontalAdvance(copyright));
+    QImage image(width, qMax(1, metrics.height()),
+                 QImage::Format_RGBA8888_Premultiplied);
+    image.fill(Qt::transparent);
+    QPainter painter(&image);
+    painter.setFont(font);
+    painter.setPen(Qt::white);
+    painter.drawText(0, metrics.ascent(), copyright);
+    painter.end();
+    _labelTexture.reset(new QOpenGLTexture(image,
+                                           QOpenGLTexture::DontGenerateMipMaps));
+    _labelTexture->setMinMagFilters(QOpenGLTexture::Linear,
+                                    QOpenGLTexture::Linear);
+    _labelTexture->setWrapMode(QOpenGLTexture::ClampToEdge);
+    _labelSize = QSizeF(width, metrics.height());
+    _labelAscent = metrics.ascent();
+}
+
+void
+OsmLayer::_setup()
+{
+    Util::loadGLSLShader(QOpenGLShader::Vertex, ":quad.vert", _shader);
+    Util::loadGLSLShader(QOpenGLShader::Fragment, ":osmTile.frag", _shader);
+    if (!_shader->link())
+        qWarning() << "Failed to link OSM tile shader:" << _shader->log();
+
+    Util::loadGLSLShader(QOpenGLShader::Vertex, ":quad.vert", _labelShader);
+    Util::loadGLSLShader(QOpenGLShader::Fragment, ":label.frag", _labelShader);
+    if (!_labelShader->link())
+        qWarning() << "Failed to link OSM label shader:" << _labelShader->log();
+
+    _updateCopyrightTexture(_currentCopyright);
+
+    _isSetup = true;
 }
 
 void
@@ -507,14 +331,38 @@ OsmLayer::_drawLabel(const ViewCtx &viewCtx)
 {
     if (!_labelTexture)
         return;
-    double res = viewCtx.getResolution();
-    double textScale = _labelSize.width() / 10000. * res;
+
+    QOpenGLFunctions_4_1_Core *f = GLUtil::gl();
+    f->glEnable(GL_BLEND);
+    f->glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA); // premultiplied
+    float res = viewCtx.getResolution();
+    float textScale = _labelSize.width() / 10000. * res;
+    float halfW = 0.5f * float(viewCtx.getViewportWidth()) * res;
+    float halfH = 0.5f * float(viewCtx.getViewportHeight()) * res;
     QMatrix4x4 mvp = viewCtx.getProjection();
-    double halfW = 0.5 * double(viewCtx.getViewportWidth()) * res;
-    double halfH = 0.5 * double(viewCtx.getViewportHeight()) * res;
-    mvp.translate(float(-halfW + res * 10.0), float(-halfH + res * 8.0), 0.f);
-    mvp.scale(float(_labelSize.width() * textScale),
-              float(_labelSize.height() * textScale), 1.f);
-    int colorMode = (_colorModeOverride >= 0) ? _colorModeOverride : _provider.defaultColorMode;
-    _labelTexture->draw(mvp, 1.0f, colorMode, 1.0f);
+    mvp.translate(-halfW + res * 10.0f, -halfH + res * 8.0f, 0.f);
+    mvp.translate(0.f, -(_labelSize.height() - _labelAscent) * textScale, 0.f);
+    mvp.scale(_labelSize.width() * textScale,
+              _labelSize.height() * textScale, 1.0f);
+    _labelTexture->bind(0);
+    _labelShader->bind();
+    _labelShader->setUniformValue("tex0", 0);
+    _labelShader->setUniformValue("mvp", mvp);
+    _labelShader->setUniformValue("uColor", QVector4D(0.85f, 0.85f, 0.85f, 1.0f));
+    GLUtil::drawUnitQuad();
+    _labelShader->release();
+    _labelTexture->release();
+    f->glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+}
+
+void
+OsmLayer::_getTileXYAtMapPoint(const MapPoint &pos,
+                               unsigned int *x,
+                               unsigned int *y) const
+{
+    int px, py;
+    px = int(floor(_numEdgeTiles * ((pos.x - _worldTopLeft.x) / _worldSize)));
+    py = int(floor(_numEdgeTiles * (_worldTopLeft.y - pos.y) / _worldSize));
+    *x = (px < 0) ? 0 : px;
+    *y = (py < 0) ? 0 : py;
 }
