@@ -1,11 +1,23 @@
+/*
+ *  MainWindow.cpp
+ *  RunParticles
+ *
+ *  Created by Doug Letterman on 2/23/13.
+ *  Copyright 2013 Doug Letterman. All rights reserved.
+ *
+ */
+
 #include "MainWindow.h"
 
+#include <QAction>
+#include <QActionGroup>
 #include <QApplication>
 #include <QClipboard>
-#include <QStandardPaths>
+#include <QCloseEvent>
+#include <QCoreApplication>
+#include <QDialog>
 #include <QDir>
 #include <QEvent>
-#include <QEventLoop>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFrame>
@@ -13,161 +25,124 @@
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMenu>
+#include <QMenuBar>
 #include <QMessageBox>
 #include <QMouseEvent>
-#include <QPair>
+#include <QNetworkAccessManager>
+#include <QNetworkDiskCache>
 #include <QPixmap>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScreen>
 #include <QSettings>
+#include <QShortcut>
+#include <QStandardPaths>
+#include <QTimer>
+#include <QUndoStack>
+#include <QVBoxLayout>
+#include <QWidget>
 
 #include <algorithm>
 #include <cmath>
 
+#include "AboutDialog.h"
 #include "AddLayersCommand.h"
 #include "EditLayerCommand.h"
-#include "GLUtil.h"
+#include "ExportImageDialog.h"
+#include "GLWidget.h"
+#include "LayerListWidget.h"
 #include "MapFileIO.h"
+#include "MarkersMenu.h"
 #include "OsmLayer.h"
 #include "OsmTileSource.h"
-#include "RemoveLayersCommand.h"
+#include "PlaybackWidget.h"
+#include "PreferencesDialog.h"
+#include "RemoveLayerCommand.h"
+#include "Settings.h"
+#include "Singleton.h"
+#include "TrackFileReader.h"
+#include "TrackLayer.h"
 
-static void arrangeWindowsNonOverlapping(QWidget *glWidget,
-                                         QWidget *layerList,
-                                         QWidget *playback)
+static void arrangeWindowsNonOverlapping(GLWidget *mapWin,
+                                         LayerListWidget *layersWin,
+                                         PlaybackWidget *playWin)
 {
-    QScreen *screen = QGuiApplication::primaryScreen();
-    if (!screen)
+    if (!mapWin || !layersWin || !playWin)
         return;
 
-    QRect avail = screen->availableGeometry();
-    const int margin = 14;
-    const int hGap = 14;
-    const int titlePad = 34; // room for macOS window title bar
-    const int vGap = titlePad + 14;
+    QScreen *scr = mapWin->screen();
+    if (!scr)
+        scr = QGuiApplication::primaryScreen();
+    if (!scr)
+        return;
 
-    int leftW = qBound(240, avail.width() / 5, 320);
-    int leftX = avail.left() + margin;
-    int topY = avail.top() + margin + titlePad;
-    int fullH = qMax(200, avail.height() - 2 * margin - titlePad);
+    const QRect avail = scr->availableGeometry();
+    const int margin = 8;
+    const int gap = 10;
 
-    int rightX = leftX + leftW + hGap;
-    int rightW = qMax(320, avail.right() - margin - rightX + 1);
+    int sidebarW = std::clamp(int(avail.width() * 0.23), 260, 360);
+    int playH = std::max(playWin->sizeHint().height(), 105);
+    playH = std::clamp(playH, 95, 165);
 
-    int playH = qMax(playback->minimumSizeHint().height(),
-                     qBound(110, playback->sizeHint().height(), 170));
-    int playY = avail.bottom() - margin - playH + 1;
-    int mapH = qMax(220, playY - vGap - topY);
+    QSize layersFrame = layersWin->frameGeometry().size() - layersWin->geometry().size();
+    QSize playFrame   = playWin->frameGeometry().size()   - playWin->geometry().size();
+    QSize mapFrame    = mapWin->frameGeometry().size()    - mapWin->geometry().size();
+    if (layersFrame.width() < 0 || layersFrame.height() < 0)
+        layersFrame = QSize(0, 28);
+    if (playFrame.width() < 0 || playFrame.height() < 0)
+        playFrame = QSize(0, 28);
+    if (mapFrame.width() < 0 || mapFrame.height() < 0)
+        mapFrame = QSize(0, 28);
 
-    layerList->setGeometry(leftX, topY, leftW, fullH);
-    glWidget->setGeometry(rightX, topY, rightW, mapH);
-    playback->setGeometry(rightX, playY, rightW, playH);
-}
+    const int leftX = avail.x() + margin;
+    const int topY  = avail.y() + margin;
 
-static void setupMarkersMenu(QMenuBar *menuBar, GLWidget *glWidget, QObject *parent)
-{
-    QMenu *markerMenu = menuBar->addMenu("Markers");
-    QActionGroup *typeGroup = new QActionGroup(parent);
-    typeGroup->setExclusive(true);
+    const int layersOuterH = avail.height() - 2 * margin - playH - gap;
+    const int playOuterY   = topY + layersOuterH + gap;
 
-    GLUtil::MarkerType currentType = GLUtil::markerType();
-    float currentScale = GLUtil::markerSizeScale();
+    layersWin->setGeometry(leftX,
+                           topY + layersFrame.height(),
+                           std::max(180, sidebarW - layersFrame.width()),
+                           std::max(180, layersOuterH - layersFrame.height()));
 
-    struct MarkerItem { GLUtil::MarkerType type; const char *label; };
-    const MarkerItem items[] = {
-        { GLUtil::MarkerType::ClassicDot,    "Classic Dot (With Rim)" },
-        { GLUtil::MarkerType::GlowSpark,     "Soft Glowing Spark" },
-        { GLUtil::MarkerType::Diamond,       "Diamond" },
-        { GLUtil::MarkerType::UnionFlowBike, "Union Flow Dutch Bike (Cobalt Blue)" },
-        { GLUtil::MarkerType::Walker,        "Walker" },
-        { GLUtil::MarkerType::None,          "None (Trails Only)" }
-    };
-    for (const auto &item : items) {
-        QAction *act = new QAction(item.label, parent);
-        act->setCheckable(true);
-        act->setData(int(item.type));
-        if (currentType == item.type)
-            act->setChecked(true);
-        typeGroup->addAction(act);
-        markerMenu->addAction(act);
-    }
-    QObject::connect(typeGroup, &QActionGroup::triggered, parent, [glWidget](QAction *act) {
-        if (!act)
-            return;
-        GLUtil::MarkerType t = static_cast<GLUtil::MarkerType>(act->data().toInt());
-        QSettings().setValue("markers/type", int(t));
-        GLUtil::setMarkerSettings(t, GLUtil::markerSizeScale());
-        glWidget->update();
-    });
+    playWin->setGeometry(leftX,
+                         playOuterY + playFrame.height(),
+                         std::max(180, sidebarW - playFrame.width()),
+                         std::max(70, playH - playFrame.height()));
 
-    markerMenu->addSeparator();
-    QMenu *sizeMenu = markerMenu->addMenu("Marker Size");
-    QActionGroup *sizeGroup = new QActionGroup(parent);
-    sizeGroup->setExclusive(true);
-
-    struct SizeItem { float scale; const char *label; };
-    const SizeItem sizes[] = {
-        { 0.7f, "Small (0.7x)" },
-        { 1.0f, "Normal (1.0x)" },
-        { 1.5f, "Medium-Large (1.5x)" },
-        { 2.2f, "Large (2.2x)" },
-        { 3.0f, "Extra Large (3.0x)" }
-    };
-    int closestIdx = 1;
-    float bestDiff = 100.0f;
-    for (int i = 0; i < 5; ++i) {
-        float diff = qAbs(sizes[i].scale - currentScale);
-        if (diff < bestDiff) {
-            bestDiff = diff;
-            closestIdx = i;
-        }
-    }
-    for (int i = 0; i < 5; ++i) {
-        QAction *act = new QAction(sizes[i].label, parent);
-        act->setCheckable(true);
-        act->setData(sizes[i].scale);
-        if (i == closestIdx)
-            act->setChecked(true);
-        sizeGroup->addAction(act);
-        sizeMenu->addAction(act);
-    }
-    QObject::connect(sizeGroup, &QActionGroup::triggered, parent, [glWidget](QAction *act) {
-        if (!act)
-            return;
-        float s = act->data().toFloat();
-        QSettings().setValue("markers/sizeScale", s);
-        GLUtil::setMarkerSettings(GLUtil::markerType(), s);
-        glWidget->update();
-    });
+    const int mapX = leftX + sidebarW + gap;
+    const int mapOuterW = avail.right() - margin - mapX + 1;
+    const int mapOuterH = avail.height() - 2 * margin;
+    mapWin->setGeometry(mapX,
+                        topY + mapFrame.height(),
+                        std::max(320, mapOuterW - mapFrame.width()),
+                        std::max(240, mapOuterH - mapFrame.height()));
 }
 
 class FinishedBadgeFilter : public QObject
 {
 public:
-    FinishedBadgeFilter(QWidget *target, QLabel *badge)
-        : QObject(target), _target(target), _badge(badge) {}
+    FinishedBadgeFilter(QWidget *host, QLabel *badge)
+        : QObject(host), _host(host), _badge(badge) {}
 
     void reposition()
     {
-        if (_target && _badge) {
-            _badge->move(qMax(4, _target->width() - _badge->width() - 12),
-                         qMax(4, _target->height() - _badge->height() - 12));
-        }
+        if (_host && _badge)
+            _badge->move(_host->width() - _badge->width() - 10, 10);
     }
 
 protected:
-    bool eventFilter(QObject *obj, QEvent *event) override
+    bool eventFilter(QObject *obj, QEvent *ev) override
     {
-        if (obj == _target && event->type() == QEvent::Resize) {
+        if (obj == _host && (ev->type() == QEvent::Resize || ev->type() == QEvent::Show))
             reposition();
-        }
-        return QObject::eventFilter(obj, event);
+        return false;
     }
 
 private:
-    QWidget *_target;
+    QWidget *_host;
     QLabel *_badge;
 };
 
@@ -176,7 +151,6 @@ class InMapLegendWidget : public QFrame
 public:
     explicit InMapLegendWidget(QWidget *parent)
         : QFrame(parent),
-          _layout(new QVBoxLayout(this)),
           _corner(1),
           _useCustomPos(false),
           _relX(0.02),
@@ -184,8 +158,11 @@ public:
           _dragging(false)
     {
         setObjectName("inMapLegend");
+        setFrameShape(QFrame::StyledPanel);
         setCursor(Qt::OpenHandCursor);
-        _layout->setContentsMargins(12, 10, 12, 10);
+
+        _layout = new QVBoxLayout(this);
+        _layout->setContentsMargins(10, 8, 10, 8);
         _layout->setSpacing(4);
 
         QSettings qs;
@@ -203,7 +180,7 @@ public:
         _corner = corner;
         _useCustomPos = false;
         QSettings qs;
-        qs.setValue("legend/corner", corner);
+        qs.setValue("legend/corner", _corner);
         qs.setValue("legend/useCustomPos", false);
         reposition();
     }
@@ -219,62 +196,43 @@ public:
             delete it;
         }
 
-        if (lightTheme) {
-            setStyleSheet(
-                "QFrame#inMapLegend {"
-                "  background-color: rgba(255, 255, 255, 228);"
-                "  border: 1px solid rgba(15, 23, 42, 55);"
-                "  border-radius: 8px;"
-                "}");
-        } else {
-            setStyleSheet(
-                "QFrame#inMapLegend {"
-                "  background-color: rgba(16, 20, 28, 205);"
-                "  border: 1px solid rgba(255, 255, 255, 50);"
-                "  border-radius: 8px;"
-                "}");
-        }
+        QString bg = lightTheme ? "rgba(255, 255, 255, 215)" : "rgba(18, 22, 30, 205)";
+        QString fg = lightTheme ? "#111827" : "#F3F4F6";
+        QString subFg = lightTheme ? "#4B5563" : "#D1D5DB";
+        QString border = lightTheme ? "rgba(15, 23, 42, 70)" : "rgba(255, 255, 255, 65)";
 
-        QString titleCol = lightTheme ? "#0F172A" : "#F8FAFC";
-        QString subCol   = lightTheme ? "#475569" : "#CBD5E1";
-        QString textCol  = lightTheme ? "#1E293B" : "#E2E8F0";
-        QString boxBorder = lightTheme ? "rgba(15,23,42,70)" : "rgba(255,255,255,90)";
+        setStyleSheet(QString(
+            "QFrame#inMapLegend { background-color: %1; border: 1px solid %2; border-radius: 7px; }"
+            "QFrame#inMapLegend QLabel { color: %3; background: transparent; border: none; }")
+            .arg(bg, border, fg));
 
         QLabel *titleLbl = new QLabel(title, this);
-        titleLbl->setStyleSheet(
-            QString("color: %1; font-weight: bold; font-size: 12px; background: transparent; border: none;")
-                .arg(titleCol));
+        titleLbl->setStyleSheet(QString("font-weight: bold; font-size: 12px; color: %1;").arg(fg));
         _layout->addWidget(titleLbl);
 
         if (!subtitle.isEmpty()) {
             QLabel *subLbl = new QLabel(subtitle, this);
-            subLbl->setStyleSheet(
-                QString("color: %1; font-size: 10px; background: transparent; border: none;")
-                    .arg(subCol));
+            subLbl->setStyleSheet(QString("font-size: 10px; color: %1;").arg(subFg));
             _layout->addWidget(subLbl);
         }
 
         for (const auto &entry : items) {
             QWidget *row = new QWidget(this);
-            row->setStyleSheet("background: transparent; border: none;");
             QHBoxLayout *hl = new QHBoxLayout(row);
-            hl->setContentsMargins(0, 1, 0, 1);
-            hl->setSpacing(7);
-
+            hl->setContentsMargins(0, 0, 0, 0);
+            hl->setSpacing(6);
             if (entry.first.isValid()) {
                 QLabel *box = new QLabel(row);
                 QPixmap pm(12, 12);
                 pm.fill(entry.first);
                 box->setPixmap(pm);
-                box->setFixedSize(14, 14);
-                box->setStyleSheet(QString("border: 1px solid %1;").arg(boxBorder));
+                box->setFixedSize(13, 13);
+                box->setStyleSheet("border: 1px solid #94A3B8;");
                 hl->addWidget(box);
             }
             QLabel *lbl = new QLabel(entry.second, row);
-            lbl->setStyleSheet(
-                QString("color: %1; font-size: 11px; background: transparent; border: none;")
-                    .arg(textCol));
-            hl->addWidget(lbl, 1);
+            lbl->setStyleSheet(QString("font-size: 11px; color: %1;").arg(fg));
+            hl->addWidget(lbl);
             _layout->addWidget(row);
         }
 
@@ -287,45 +245,47 @@ public:
         QWidget *p = parentWidget();
         if (!p)
             return;
-        int maxX = qMax(8, p->width() - width() - 8);
-        int maxY = qMax(8, p->height() - height() - 8);
+        const int margin = 12;
+        const int maxX = std::max(0, p->width() - width());
+        const int maxY = std::max(0, p->height() - height());
+
         if (_useCustomPos) {
-            int nx = qBound(8, int(std::round(_relX * maxX)), maxX);
-            int ny = qBound(8, int(std::round(_relY * maxY)), maxY);
+            int nx = std::clamp(int(std::round(_relX * maxX)), 0, maxX);
+            int ny = std::clamp(int(std::round(_relY * maxY)), 0, maxY);
             move(nx, ny);
             return;
         }
+
+        int x = margin;
+        int y = margin;
         switch (_corner) {
-        case 0: // Top-Left
-            move(14, 14);
-            break;
-        case 1: // Top-Right
-            move(qMax(14, p->width() - width() - 14), 14);
-            break;
-        case 2: // Bottom-Left (room above bottom-left attribution)
-            move(14, qMax(14, p->height() - height() - 28));
-            break;
-        case 3: // Bottom-Right
-        default:
-            move(qMax(14, p->width() - width() - 14), qMax(14, p->height() - height() - 14));
-            break;
+        case 0: x = margin; y = margin; break; // Top-Left
+        case 1: x = std::max(margin, p->width() - width() - margin); y = margin; break; // Top-Right
+        case 2: x = margin; y = std::max(margin, p->height() - height() - margin); break; // Bottom-Left
+        case 3: default:
+            x = std::max(margin, p->width() - width() - margin);
+            y = std::max(margin, p->height() - height() - margin);
+            break; // Bottom-Right
         }
+        // Keep clear of the 10x10 finished badge in Top-Right corner
+        if (_corner == 1)
+            y = std::max(y, 26);
+        move(std::clamp(x, 0, maxX), std::clamp(y, 0, maxY));
     }
 
 protected:
-    bool eventFilter(QObject *obj, QEvent *event) override
+    bool eventFilter(QObject *obj, QEvent *ev) override
     {
-        if (obj == parentWidget() && event->type() == QEvent::Resize) {
+        if (obj == parentWidget() && (ev->type() == QEvent::Resize || ev->type() == QEvent::Show))
             reposition();
-        }
-        return QFrame::eventFilter(obj, event);
+        return false;
     }
 
     void mousePressEvent(QMouseEvent *event) override
     {
         if (event->button() == Qt::LeftButton) {
             _dragging = true;
-            _dragOffset = event->position().toPoint();
+            _dragOffset = event->globalPosition().toPoint() - frameGeometry().topLeft();
             setCursor(Qt::ClosedHandCursor);
             event->accept();
             return;
@@ -335,14 +295,14 @@ protected:
 
     void mouseMoveEvent(QMouseEvent *event) override
     {
-        if (_dragging && parentWidget()) {
-            QWidget *p = parentWidget();
-            QPoint target = mapToParent(event->position().toPoint()) - _dragOffset;
-            int maxX = qMax(8, p->width() - width() - 8);
-            int maxY = qMax(8, p->height() - height() - 8);
-            int nx = qBound(8, target.x(), maxX);
-            int ny = qBound(8, target.y(), maxY);
-            move(nx, ny);
+        if (_dragging) {
+            if (QWidget *p = parentWidget()) {
+                QPoint pTopLeft = p->mapToGlobal(QPoint(0, 0));
+                QPoint target = event->globalPosition().toPoint() - _dragOffset - pTopLeft;
+                int maxX = std::max(0, p->width() - width());
+                int maxY = std::max(0, p->height() - height());
+                move(std::clamp(target.x(), 0, maxX), std::clamp(target.y(), 0, maxY));
+            }
             event->accept();
             return;
         }
@@ -351,19 +311,20 @@ protected:
 
     void mouseReleaseEvent(QMouseEvent *event) override
     {
-        if (_dragging && event->button() == Qt::LeftButton && parentWidget()) {
+        if (_dragging && event->button() == Qt::LeftButton) {
             _dragging = false;
             setCursor(Qt::OpenHandCursor);
-            QWidget *p = parentWidget();
-            int maxX = qMax(1, p->width() - width() - 8);
-            int maxY = qMax(1, p->height() - height() - 8);
-            _useCustomPos = true;
-            _relX = std::clamp(double(x()) / double(maxX), 0.0, 1.0);
-            _relY = std::clamp(double(y()) / double(maxY), 0.0, 1.0);
-            QSettings qs;
-            qs.setValue("legend/useCustomPos", true);
-            qs.setValue("legend/relX", _relX);
-            qs.setValue("legend/relY", _relY);
+            if (QWidget *p = parentWidget()) {
+                int maxX = std::max(1, p->width() - width());
+                int maxY = std::max(1, p->height() - height());
+                _useCustomPos = true;
+                _relX = std::clamp(double(x()) / double(maxX), 0.0, 1.0);
+                _relY = std::clamp(double(y()) / double(maxY), 0.0, 1.0);
+                QSettings qs;
+                qs.setValue("legend/useCustomPos", true);
+                qs.setValue("legend/relX", _relX);
+                qs.setValue("legend/relY", _relY);
+            }
             event->accept();
             return;
         }
@@ -437,7 +398,7 @@ MainWindow::MainWindow(QWidget * parent,
     connect(_trackFileReader, &TrackFileReader::signalUpdate,
             _playbackWidget, &PlaybackWidget::updateStatus);
     connect(_trackFileReader, &TrackFileReader::signalUpdate,
-            _glWidget, &GLWidget::update);
+            _glWidget, QOverload<>::of(&GLWidget::update));
     connect(_trackFileReader, &TrackFileReader::signalDone,
             _playbackWidget, &PlaybackWidget::hideProgress);
 
