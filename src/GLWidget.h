@@ -1,13 +1,22 @@
+/*
+ *  GLWidget.h
+ *  RunParticles
+ *
+ *  Created by Doug Letterman on 2/23/13.
+ *  Copyright 2013 Doug Letterman. All rights reserved.
+ *
+ */
+
 #ifndef GLWIDGET_H
 #define GLWIDGET_H
 
 #include <QOpenGLWidget>
-#include <QOpenGLFunctions_4_1_Core>
+#include <QPoint>
 #include <QTimer>
-#include <QElapsedTimer>
 
 #include "Map.h"
 #include "TimeCtx.h"
+#include "Types.h"
 #include "ViewCtx.h"
 
 class GLWidget : public QOpenGLWidget
@@ -16,67 +25,88 @@ class GLWidget : public QOpenGLWidget
 
 public:
     GLWidget(QWidget *parent = 0);
+
     ~GLWidget();
 
+    QSize minimumSizeHint() const;
+
+    QSize sizeHint() const;
+
     Map* getMap() { return _map; }
+
+    double getMapSeconds() const;
+
+    void setMapSeconds(double mapSeconds);
+
+    void setPlaybackRate(double newRate);
 
     LonLatBox getViewArea() const;
 
     void frameLonLatBox(const LonLatBox &box);
 
-    void setPlaybackRate(double rate);
-
-    void setMapSeconds(double seconds);
-
-signals:
-    void signalTimeChanged(double mapSeconds);
-    void signalLayersSelected(QList<LayerId> layerIds);
-    void signalViewChanged();
+    MapPoint screenPointToMapPoint(const QPoint &pt) const;
 
 public slots:
     void slotPlay();
+
     void slotReverse();
+
     void slotPause();
+
     void slotRewind();
+
     void slotTogglePlayPause();
-    void slotFrameLayers(const QList<LayerId> &layerIds);
+
     void slotSelectLayers(const QList<LayerId> &layerIds);
+
+    void slotFrameLayers(const QList<LayerId> &layerIds);
+
     void slotLockViewToLayer(LayerId layerId);
 
+    void slotLayerClicked(LayerId layerId);
+
+signals:
+    void signalTimeChanged(double mapSeconds);
+
+    void signalLayersSelected(QList<LayerId> layerIds);
+
+    void signalViewChanged();
+
 protected:
-    void initializeGL() override;
-    void resizeGL(int w, int h) override;
-    void paintGL() override;
+    void initializeGL();
 
-    void mousePressEvent(QMouseEvent *event) override;
-    void mouseMoveEvent(QMouseEvent *event) override;
-    void mouseReleaseEvent(QMouseEvent *event) override;
-    void wheelEvent(QWheelEvent *event) override;
+    void paintGL();
 
-    MapPoint screenPointToMapPoint(const QPoint &screenPt) const;
+    void resizeGL(int width, int height);
+
+    void mousePressEvent(QMouseEvent *event);
+
+    void mouseMoveEvent(QMouseEvent *event);
+
+    void mouseReleaseEvent(QMouseEvent *event);
+
+    void wheelEvent(QWheelEvent *event);
 
 protected slots:
-    void _onPlaybackTimer();
+    void _onTimeout();
 
-private:
-    enum PlayState {
-        PLAY_PAUSED = 0,
-        PLAY_FORWARD,
-        PLAY_REVERSE
-    };
-
+protected:
     Map *_map;
+
     ViewCtx _viewCtx;
+
     TimeCtx _timeCtx;
-    QTimer *_playbackTimer;
-    QElapsedTimer _frameTimer;
-    PlayState _playState;
-    double _playbackRate;
-    bool _isPanning;
-    QPoint _lastMousePos;
+
+    QTimer *_timer;
+
+    QPoint _lastPos;
+
+    QPoint _mouseDownPos;
+
+    bool _dragging;
+
     LayerId _lockedLayerId;
-    bool _hasPendingFrameBox;
-    LonLatBox _pendingFrameBox;
+
     BoundingBox _lastEmittedViewBounds;
 };
 
