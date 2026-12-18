@@ -18,6 +18,7 @@
 #include <QDialog>
 #include <QDir>
 #include <QEvent>
+#include <QEventLoop>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFrame>
@@ -32,6 +33,7 @@
 #include <QMouseEvent>
 #include <QNetworkAccessManager>
 #include <QNetworkDiskCache>
+#include <QPair>
 #include <QPixmap>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -51,74 +53,127 @@
 #include "AddLayersCommand.h"
 #include "EditLayerCommand.h"
 #include "ExportImageDialog.h"
+#include "GLUtil.h"
 #include "GLWidget.h"
 #include "LayerListWidget.h"
 #include "MapFileIO.h"
-#include "MarkersMenu.h"
 #include "OsmLayer.h"
 #include "OsmTileSource.h"
 #include "PlaybackWidget.h"
 #include "PreferencesDialog.h"
-#include "RemoveLayerCommand.h"
+#include "RemoveLayersCommand.h"
 #include "Settings.h"
 #include "Singleton.h"
 #include "TrackFileReader.h"
 #include "TrackLayer.h"
 
-static void arrangeWindowsNonOverlapping(GLWidget *mapWin,
-                                         LayerListWidget *layersWin,
-                                         PlaybackWidget *playWin)
+static void arrangeWindowsNonOverlapping(QWidget *glWidget,
+                                         QWidget *layerList,
+                                         QWidget *playback)
 {
-    if (!mapWin || !layersWin || !playWin)
+    QScreen *screen = QGuiApplication::primaryScreen();
+    if (!screen)
         return;
 
-    QScreen *scr = mapWin->screen();
-    if (!scr)
-        scr = QGuiApplication::primaryScreen();
-    if (!scr)
-        return;
+    QRect avail = screen->availableGeometry();
+    const int margin = 14;
+    const int hGap = 14;
+    const int titlePad = 34; // room for macOS window title bar
+    const int vGap = titlePad + 14;
 
-    const QRect avail = scr->availableGeometry();
-    const int margin = 8;
-    const int gap = 10;
+    int leftW = qBound(240, avail.width() / 5, 320);
+    int leftX = avail.left() + margin;
+    int topY = avail.top() + margin + titlePad;
+    int fullH = qMax(200, avail.height() - 2 * margin - titlePad);
 
-    int sidebarW = std::clamp(int(avail.width() * 0.23), 260, 360);
-    int playH = std::max(playWin->sizeHint().height(), 105);
-    playH = std::clamp(playH, 95, 165);
+    int rightX = leftX + leftW + hGap;
+    int rightW = qMax(320, avail.right() - margin - rightX + 1);
 
-    QSize layersFrame = layersWin->frameGeometry().size() - layersWin->geometry().size();
-    QSize playFrame   = playWin->frameGeometry().size()   - playWin->geometry().size();
-    QSize mapFrame    = mapWin->frameGeometry().size()    - mapWin->geometry().size();
-    if (layersFrame.width() < 0 || layersFrame.height() < 0)
-        layersFrame = QSize(0, 28);
-    if (playFrame.width() < 0 || playFrame.height() < 0)
-        playFrame = QSize(0, 28);
-    if (mapFrame.width() < 0 || mapFrame.height() < 0)
-        mapFrame = QSize(0, 28);
+    int playH = qMax(playback->minimumSizeHint().height(),
+                     qBound(110, playback->sizeHint().height(), 170));
+    int playY = avail.bottom() - margin - playH + 1;
+    int mapH = qMax(220, playY - vGap - topY);
 
-    const int leftX = avail.x() + margin;
-    const int topY  = avail.y() + margin;
+    layerList->setGeometry(leftX, topY, leftW, fullH);
+    glWidget->setGeometry(rightX, topY, rightW, mapH);
+    playback->setGeometry(rightX, playY, rightW, playH);
+}
 
-    const int layersOuterH = avail.height() - 2 * margin - playH - gap;
-    const int playOuterY   = topY + layersOuterH + gap;
+static void setupMarkersMenu(QMenuBar *menuBar, GLWidget *glWidget, QObject *parent)
+{
+    QMenu *markerMenu = menuBar->addMenu("Markers");
+    QActionGroup *typeGroup = new QActionGroup(parent);
+    typeGroup->setExclusive(true);
 
-    layersWin->setGeometry(leftX,
-                           topY + layersFrame.height(),
-                           std::max(180, sidebarW - layersFrame.width()),
-                           std::max(180, layersOuterH - layersFrame.height()));
+    GLUtil::MarkerType currentType = GLUtil::markerType();
+    float currentScale = GLUtil::markerSizeScale();
 
-    playWin->setGeometry(leftX,
-                         playOuterY + playFrame.height(),
-                         std::max(180, sidebarW - playFrame.width()),
-                         std::max(70, playH - playFrame.height()));
+    struct MarkerItem { GLUtil::MarkerType type; const char *label; };
+    const MarkerItem items[] = {
+        { GLUtil::MarkerType::ClassicDot,    "Classic Dot (With Rim)" },
+        { GLUtil::MarkerType::GlowSpark,     "Soft Glowing Spark" },
+        { GLUtil::MarkerType::Diamond,       "Diamond" },
+        { GLUtil::MarkerType::UnionFlowBike, "Union Flow Dutch Bike (Cobalt Blue)" },
+        { GLUtil::MarkerType::Walker,        "Walker" },
+        { GLUtil::MarkerType::None,          "None (Trails Only)" }
+    };
+    for (const auto &item : items) {
+        QAction *act = new QAction(item.label, parent);
+        act->setCheckable(true);
+        act->setData(int(item.type));
+        if (currentType == item.type)
+            act->setChecked(true);
+        typeGroup->addAction(act);
+        markerMenu->addAction(act);
+    }
+    QObject::connect(typeGroup, &QActionGroup::triggered, parent, [glWidget](QAction *act) {
+        if (!act)
+            return;
+        GLUtil::MarkerType t = static_cast<GLUtil::MarkerType>(act->data().toInt());
+        QSettings().setValue("markers/type", int(t));
+        GLUtil::setMarkerSettings(t, GLUtil::markerSizeScale());
+        glWidget->update();
+    });
 
-    const int mapX = leftX + sidebarW + gap;
-    const int mapOuterW = avail.right() - margin - mapX + 1;
-    const int mapOuterH = avail.height() - 2 * margin;
-    mapWin->setGeometry(mapX,
-                        topY + mapFrame.height(),
-                        std::max(320, mapOuterW - mapFrame.width()),
-                        std::max(240, mapOuterH - mapFrame.height()));
+    markerMenu->addSeparator();
+    QMenu *sizeMenu = markerMenu->addMenu("Marker Size");
+    QActionGroup *sizeGroup = new QActionGroup(parent);
+    sizeGroup->setExclusive(true);
+
+    struct SizeItem { float scale; const char *label; };
+    const SizeItem sizes[] = {
+        { 0.7f, "Small (0.7x)" },
+        { 1.0f, "Normal (1.0x)" },
+        { 1.5f, "Medium-Large (1.5x)" },
+        { 2.2f, "Large (2.2x)" },
+        { 3.0f, "Extra Large (3.0x)" }
+    };
+    int closestIdx = 1;
+    float bestDiff = 100.0f;
+    for (int i = 0; i < 5; ++i) {
+        float diff = qAbs(sizes[i].scale - currentScale);
+        if (diff < bestDiff) {
+            bestDiff = diff;
+            closestIdx = i;
+        }
+    }
+    for (int i = 0; i < 5; ++i) {
+        QAction *act = new QAction(sizes[i].label, parent);
+        act->setCheckable(true);
+        act->setData(sizes[i].scale);
+        if (i == closestIdx)
+            act->setChecked(true);
+        sizeGroup->addAction(act);
+        sizeMenu->addAction(act);
+    }
+    QObject::connect(sizeGroup, &QActionGroup::triggered, parent, [glWidget](QAction *act) {
+        if (!act)
+            return;
+        float s = act->data().toFloat();
+        QSettings().setValue("markers/sizeScale", s);
+        GLUtil::setMarkerSettings(GLUtil::markerType(), s);
+        glWidget->update();
+    });
 }
 
 class FinishedBadgeFilter : public QObject
