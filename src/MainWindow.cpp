@@ -1061,7 +1061,9 @@ MainWindow::_setupTrackColouringMenu()
         int corner = act->data().toInt();
         QSettings().setValue("legend/showInMap", true);
         showInMapAct->setChecked(true);
-        if (auto *w = _glWidget->findChild<InMapLegendWidget*>("inMapLegend")) {
+        if (auto *w = dynamic_cast<InMapLegendWidget*>(
+                _glWidget->findChild<QFrame*>("inMapLegend")))
+        {
             w->setCorner(corner);
         }
         _updateLegendDialog();
@@ -1652,7 +1654,9 @@ MainWindow::_updateLegendDialog()
     }
 
     // Update optional In-Map Legend overlay
-    if (auto *inMap = _glWidget->findChild<InMapLegendWidget*>("inMapLegend")) {
+    if (auto *inMap = dynamic_cast<InMapLegendWidget*>(
+            _glWidget->findChild<QFrame*>("inMapLegend")))
+    {
         bool showInMap = QSettings().value("legend/showInMap", false).toBool();
         if (showInMap) {
             QString provId = QSettings().value("tiles/providerId", "osm_dark").toString();
