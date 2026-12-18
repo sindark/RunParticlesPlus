@@ -35,7 +35,8 @@ enum class TrackColourTheme {
 
 enum class MetricScaleMode {
     CollectionPercentiles = 0,
-    AbsoluteRange = 1
+    AbsoluteRange = 1,
+    ViewportPercentiles = 2
 };
 
 enum class RampStyle {
@@ -375,7 +376,9 @@ inline QColor colourForMetricValue(double value,
 
     const QVector<QColor> &bands = activeMetricPalette(cfg);
 
-    if (cfg.scaleMode == MetricScaleMode::CollectionPercentiles && pct.sampleCount > 0) {
+    bool usePercentiles = (cfg.scaleMode == MetricScaleMode::CollectionPercentiles ||
+                           cfg.scaleMode == MetricScaleMode::ViewportPercentiles);
+    if (usePercentiles && pct.sampleCount > 0) {
         if (cfg.rampStyle == RampStyle::DiscreteBands) {
             if (value < pct.p10) return bands[0];
             if (value < pct.p25) return bands[1];
@@ -401,6 +404,9 @@ inline QColor colourForMetricValue(double value,
             return interpolateRamp(t, cfg);
         }
     }
+
+    if (usePercentiles)
+        return unknownDataColour();
 
     double lo = cfg.minSpeedKmh;
     double hi = cfg.maxSpeedKmh;
