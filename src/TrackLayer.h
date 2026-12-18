@@ -63,6 +63,8 @@ public:
 
     virtual BoundingBox getBoundingBox() const;
 
+    const BoundingBox& lonLatBounds() const { return _lonLatBounds; }
+
     virtual MapPoint position() const;
 
     virtual bool ephemeral() const;
@@ -132,6 +134,8 @@ protected:
     Track *_track;
 
     BoundingBox _bounds;
+
+    BoundingBox _lonLatBounds;
 
     MapPoint _positionOffset;
 
