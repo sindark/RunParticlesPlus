@@ -74,6 +74,19 @@ TrackLayer::TrackLayer(Track *track) : Layer(),
         _startTime = QDateTime::fromSecsSinceEpoch(_track->points.first().time);
         time_t span = _track->points.last().time - _track->points.first().time;
         _duration = (span > 0) ? (unsigned int)(span) : 0;
+
+        bool initBounds = false;
+        for (const TrackPoint &pt : _track->points) {
+            if (!initBounds) {
+                _lonLatBounds = BoundingBox(pt.pos, pt.pos);
+                initBounds = true;
+            } else {
+                _lonLatBounds.upperLeft.x = std::min(_lonLatBounds.upperLeft.x, pt.pos.x);
+                _lonLatBounds.upperLeft.y = std::max(_lonLatBounds.upperLeft.y, pt.pos.y);
+                _lonLatBounds.lowerRight.x = std::max(_lonLatBounds.lowerRight.x, pt.pos.x);
+                _lonLatBounds.lowerRight.y = std::min(_lonLatBounds.lowerRight.y, pt.pos.y);
+            }
+        }
     }
     bumpBatchRevision();
 }
