@@ -1,66 +1,92 @@
 # RunParticlesPlus
 
-**RunParticlesPlus** is a macOS-friendly fork of Doug Letterman's [RunParticles](https://github.com/dal/RunParticles), created by **Milan Ilnyckyj** using **Gemini 4 Hydrogen**, that animates large collections of GPS tracks (`.gpx`, `.tcx`, and `.fit`) simultaneously over slippy map tiles.
+**RunParticlesPlus** is an Apple Silicon / macOS-friendly fork of Doug Letterman's open-source C++, Qt 6, and OpenGL GPS track animator, [`dal/RunParticles`](https://github.com/dal/RunParticles).
+
+It is designed to load and smoothly animate large personal GPS archives (thousands of `.gpx` and `.fit` tracks) in real time for exploration and screen-captured visualisations, with selectable web basemaps, analytical track colouring, dynamic view-area percentiles, a live draggable in-map legend, GPS gap filtering, and customisable markers.
 
 ---
 
-## What's New in RunParticlesPlus
+## Key Features
 
-### 1. Working, Selectable Basemaps (`Basemap` menu)
-* **Restored HTTPS tile loading** with proper `User-Agent` headers, redirect handling, per-provider zoom limits, and format-agnostic image decoding (PNG, JPEG, and WebP).
-* **Built-in XYZ presets:**
-  * **OpenStreetMap (Dark Inverted)** — restores the classic dark monochrome backdrop
-  * **OpenStreetMap (Colour)** — natural full-colour street map
-  * **Google Aerial (XYZ)** & **Google Aerial + Labels (XYZ)**
-  * **Esri World Imagery (Satellite)**
-  * **OpenTopoMap**
-  * **CARTO Dark Matter** *(requires a CARTO API key)*
-  * **Google Aerial (Official Map Tiles API)** *(requires a Google Cloud API key)*
-  * **Custom XYZ URL** — enter any `{z}/{x}/{y}` (plus optional `{s}` and `{apiKey}`) template
-* **Map Brightness & Dark-Invert Controls:** Toggle the dark-inversion shader on or off for any basemap, and dim bright imagery (`25%`–`100%`) so coloured GPS tracks stand out clearly.
+### 1. Selectable XYZ Basemaps (`Basemap` menu)
+- Modern HTTPS tile fetching with proper `User-Agent` headers, redirect support, and format-agnostic decoding (`PNG`, `JPEG`, `WebP`) via `QImage::loadFromData`.
+- Built-in presets:
+  - `No Basemap (Black Background)` / `No Basemap (White Background)`
+  - `OpenStreetMap (Dark Inverted)` / `OpenStreetMap (Colour)`
+  - `Google Aerial (XYZ)` / `Google Aerial + Labels (XYZ)`
+  - `Esri World Imagery (Satellite)`
+  - `OpenTopoMap`
+  - `CARTO Dark Matter (API Key)`
+  - `Google Aerial (Official Map Tiles API + Key)`
+  - `Custom XYZ URL`
+- Shader controls in `osmTile.frag` for natural colour vs. dark inverted greyscale (`uColorMode`) and adjustable tile brightness (`25%–100%`).
 
-### 2. Automatic & Analytical Track Colouring (`Colouring` menu)
-* **By Activity Type (Original):** Uses the sport/type colour rules configured in Preferences.
-* **One Colour per Track (Automatic):** Automatically assigns every loaded track its own colour without manually tagging GPX files or configuring individual colour names:
-  * *Most Visually Distinct (Golden-Angle)*
-  * *All RGB Colours Randomly*
-  * *Pastels*
-  * *Neon / Vivid*
-  * *Warm Sunset*
-  * *Cool Ocean*
-  * *Earth & Forest*
-  * Includes **Consistent Colour per Track Name** and **Reshuffle Automatic Colours**.
-* **By Speed (`km/h`) & By Slope / Grade (`%`):** Shades individual track segments along each ride or run using smoothed ground speed or elevation grade:
-  * **Collection Percentiles:** Automatically computes `P10`, `P25`, `P50`, `P75`, and `P90` across all loaded tracks together (with slate grey for missing speed/elevation data).
-  * **Absolute Range:** Set manual `Min` / `Max` `km/h` or `%` bounds.
-  * **6-Band Legend Colours** *(Indigo → Blue → Green → Yellow → Orange → Red)* or **Smooth Colour Gradient**, plus a live **Show Speed / Slope Legend…** window.
+### 2. Analytical & Automatic Track Colouring (`Colouring` menu)
+- **Modes:**
+  - `By Activity Type`
+  - `One Colour per Track` (`Most Visually Distinct`, `All RGB Colours Randomly`, `Pastels`, `Neon`, `Warm Sunset`, `Cool Ocean`, `Earth & Forest`, plus `Consistent Colour per Track Name` & `Reshuffle`)
+  - `By Speed (km/h)`
+  - `By Slope / Grade (%)`
+  - `By Elevation (m)`
+- **Scaling Options:**
+  - `Whole Dataset Percentiles (P10–P90)` — calculated across all loaded GPS samples
+  - `Current View Area Percentiles (Dynamic Zoom)` — dynamically recalculated (`180 ms` debounced) from only the GPS points inside the visible map viewport
+  - `Absolute Range` — manual min/max bounds
+- **Colour Ramps:**
+  - `6-Band Discrete` vs. `Smooth Gradient`
+  - `Classic Rainbow` vs. `Rocket Pop Mode (Blue-White-Red)` (median anchored at pure white)
 
-### 3. GPS Gap Straight-Line Filter (`Colouring` menu)
-* **Filter GPS Straight-Line Gaps:** Suppresses straight jump lines across GPS coordinate gaps larger than a customisable distance threshold (**50 metres** by default), evaluated against raw GPS steps so real straight roads remain intact when zoomed out.
-* **Break on GPX Track Segments (`<trkseg>`):** Optionally breaks lines and hides floating particles across GPX segment boundaries, and excludes filtered gaps from speed/slope statistics.
+### 3. Live Legend Dialog & In-Map Legend Overlay
+- **Legend Dialog:** Explicitly states whether thresholds reflect `Whole dataset percentiles` or `Current view area percentiles`, shows selectable legend rows, and provides a one-click `Copy Legend Text` box formatted safely for YouTube descriptions (using `under`, `over`, `–`, and `→` with no `<` or `>` characters).
+- **In-Map Legend Overlay:** Optional live legend card rendered directly inside the map viewport with corner presets (`Top-Left`, `Top-Right`, `Bottom-Left`, `Bottom-Right`), automatic dark/light card styling based on the active basemap, and click-and-drag custom placement.
 
-### 4. Toronto Default View (`View` menu)
-* Opens centred on **Toronto** by default (`43.625°–43.715° N, 79.295°–79.485° W`), with a **View → Centre on Toronto** menu shortcut.
+### 4. GPS Gap Filter (`Colouring` / GPX Import)
+- Suppresses straight jump lines larger than a configurable threshold (default `300 m`) using raw GPS step distances—cleaning up signal-loss teleports without breaking legitimate straight roads when zoomed out.
+- Optional `<trkseg>` break handling and `Hide Dots During GPS Gaps` toggle.
+- `GpxHandler` parses `<ele>` (elevation), `<type>` (activity type), and `<trkseg>` breaks.
+
+### 5. High-Speed Batched OpenGL Rendering
+- **Merged Line Batch:** Visible unselected tracks are merged into a single `GL_TRIANGLES` buffer sorted by `timeStart` and extruded in a vertex shader (avoiding Apple M1's slow Geometry Shader emulation), with smooth per-fragment clipping at `uTimeSeconds` right behind each moving particle.
+- **Instanced Marker Batch:** All active particle markers render in a single `glDrawArraysInstanced` draw call, keeping animation fluid even with 2,358+ simultaneous tracks.
+
+### 6. Customisable Markers (`Markers` menu)
+- Marker styles:
+  - `Classic Dot (With Rim)`
+  - `Soft Glowing Spark`
+  - `Diamond`
+  - `Union Flow Dutch Bike (Cobalt Blue)` — custom 128×128 `QPainter` sprite featuring a step-through cobalt frame, silver front rack, and orange rear pannier that flips horizontally with travel direction
+  - `Walker`
+  - `None (Trails Only)`
+- Adjustable `Marker Size` (`0.7x–3.0x`).
+
+### 7. Framing & Window Management
+- Default startup view centred on Toronto from the Lakeshore to the Beltline Trail, plus `View → Centre on Toronto`.
+- Non-overlapping 3-window startup layout (`Window → Arrange Windows`) tailored for live screen capture.
 
 ---
 
-## Downloading & Running on macOS (Apple Silicon)
+## Running on macOS (Prebuilt via GitHub Actions)
 
-Automated macOS builds are compiled on GitHub Actions:
-1. Open the **Actions** tab and click the newest successful **Build macOS App** run.
-2. Under **Artifacts**, download **`RunParticlesPlus-macOS`** and unzip it to get `RunParticles.app`.
-3. On first launch, if macOS displays a security prompt because the app is ad-hoc signed, click **Done**, open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway**.
+1. Open the **Actions** tab in this repository and select the latest successful **Build macOS** workflow run.
+2. Download the **`RunParticlesPlus-macOS.zip`** artifact and unzip it to extract `RunParticlesPlus.app`.
+3. On first launch, if macOS Gatekeeper warns about an ad-hoc signed app, **Control-click (or right-click)** `RunParticlesPlus.app` and choose **Open**.
 
 ---
 
 ## Building from Source
 
-RunParticlesPlus requires **Qt 6** (`widgets`, `opengl`, `openglwidgets`, `network`, `xml`, and `core5compat`) and **glm** headers. See `xcode/RunParticles.pro` and `.github/workflows/build-mac.yml` for the exact build steps.
+RunParticlesPlus depends only on **Qt 6** (`widgets`, `opengl`, `openglwidgets`, `network`, `xml`, `core5compat`) and header-only **`glm`** (Cinder is not required). Automated Apple Silicon (`arm64`) builds are configured in `.github/workflows/build-mac.yml` using Homebrew `qt` and `glm`, `qmake`, `make`, and `macdeployqt`.
 
 ---
 
-## Credits & Tile Terms
+## Project Continuity & AI Handoff Documentation
 
-* Original application by Doug Letterman ([`dal/RunParticles`](https://github.com/dal/RunParticles)).
-* **RunParticlesPlus** fork created by **Milan Ilnyckyj** using **Gemini 4 Hydrogen**.
-* Please respect the usage policies and attribution requirements of any basemap provider you enable (OpenStreetMap, Esri, OpenTopoMap, CARTO, or Google Maps Platform).
+Development conventions, feature design rationales, urban GPS lessons from published visualisations, technical gotchas, and the step-by-step **Gemini Instance Handoff Procedure** are maintained in [`HANDOFF.md`](HANDOFF.md).
+
+---
+
+## Credits & Licence
+
+- Upstream project: [`dal/RunParticles`](https://github.com/dal/RunParticles) by **Doug Letterman**.
+- Licensed under the **GNU General Public License v3.0 (GPLv3)** — see `LICENSE` for details.
+- Map tiles and imagery remain subject to the terms and attribution requirements of their respective providers (OpenStreetMap contributors, Esri, Google, CARTO, and OpenTopoMap).
