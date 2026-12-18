@@ -8,12 +8,15 @@
 #include <QEventLoop>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFrame>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QLabel>
 #include <QMenu>
 #include <QMessageBox>
+#include <QMouseEvent>
+#include <QPair>
 #include <QPixmap>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -21,6 +24,7 @@
 #include <QSettings>
 
 #include <algorithm>
+#include <cmath>
 
 #include "AddLayersCommand.h"
 #include "EditLayerCommand.h"
@@ -165,6 +169,215 @@ protected:
 private:
     QWidget *_target;
     QLabel *_badge;
+};
+
+class InMapLegendWidget : public QFrame
+{
+public:
+    explicit InMapLegendWidget(QWidget *parent)
+        : QFrame(parent),
+          _layout(new QVBoxLayout(this)),
+          _corner(1),
+          _useCustomPos(false),
+          _relX(0.02),
+          _relY(0.02),
+          _dragging(false)
+    {
+        setObjectName("inMapLegend");
+        setCursor(Qt::OpenHandCursor);
+        _layout->setContentsMargins(12, 10, 12, 10);
+        _layout->setSpacing(4);
+
+        QSettings qs;
+        _corner = qs.value("legend/corner", 1).toInt();
+        _useCustomPos = qs.value("legend/useCustomPos", false).toBool();
+        _relX = qs.value("legend/relX", 0.02).toDouble();
+        _relY = qs.value("legend/relY", 0.02).toDouble();
+
+        if (parent)
+            parent->installEventFilter(this);
+    }
+
+    void setCorner(int corner)
+    {
+        _corner = corner;
+        _useCustomPos = false;
+        QSettings qs;
+        qs.setValue("legend/corner", corner);
+        qs.setValue("legend/useCustomPos", false);
+        reposition();
+    }
+
+    void setContent(const QString &title,
+                    const QString &subtitle,
+                    const QList<QPair<QColor, QString>> &items,
+                    bool lightTheme)
+    {
+        while (QLayoutItem *it = _layout->takeAt(0)) {
+            if (QWidget *w = it->widget())
+                w->deleteLater();
+            delete it;
+        }
+
+        if (lightTheme) {
+            setStyleSheet(
+                "QFrame#inMapLegend {"
+                "  background-color: rgba(255, 255, 255, 228);"
+                "  border: 1px solid rgba(15, 23, 42, 55);"
+                "  border-radius: 8px;"
+                "}");
+        } else {
+            setStyleSheet(
+                "QFrame#inMapLegend {"
+                "  background-color: rgba(16, 20, 28, 205);"
+                "  border: 1px solid rgba(255, 255, 255, 50);"
+                "  border-radius: 8px;"
+                "}");
+        }
+
+        QString titleCol = lightTheme ? "#0F172A" : "#F8FAFC";
+        QString subCol   = lightTheme ? "#475569" : "#CBD5E1";
+        QString textCol  = lightTheme ? "#1E293B" : "#E2E8F0";
+        QString boxBorder = lightTheme ? "rgba(15,23,42,70)" : "rgba(255,255,255,90)";
+
+        QLabel *titleLbl = new QLabel(title, this);
+        titleLbl->setStyleSheet(
+            QString("color: %1; font-weight: bold; font-size: 12px; background: transparent; border: none;")
+                .arg(titleCol));
+        _layout->addWidget(titleLbl);
+
+        if (!subtitle.isEmpty()) {
+            QLabel *subLbl = new QLabel(subtitle, this);
+            subLbl->setStyleSheet(
+                QString("color: %1; font-size: 10px; background: transparent; border: none;")
+                    .arg(subCol));
+            _layout->addWidget(subLbl);
+        }
+
+        for (const auto &entry : items) {
+            QWidget *row = new QWidget(this);
+            row->setStyleSheet("background: transparent; border: none;");
+            QHBoxLayout *hl = new QHBoxLayout(row);
+            hl->setContentsMargins(0, 1, 0, 1);
+            hl->setSpacing(7);
+
+            if (entry.first.isValid()) {
+                QLabel *box = new QLabel(row);
+                QPixmap pm(12, 12);
+                pm.fill(entry.first);
+                box->setPixmap(pm);
+                box->setFixedSize(14, 14);
+                box->setStyleSheet(QString("border: 1px solid %1;").arg(boxBorder));
+                hl->addWidget(box);
+            }
+            QLabel *lbl = new QLabel(entry.second, row);
+            lbl->setStyleSheet(
+                QString("color: %1; font-size: 11px; background: transparent; border: none;")
+                    .arg(textCol));
+            hl->addWidget(lbl, 1);
+            _layout->addWidget(row);
+        }
+
+        adjustSize();
+        reposition();
+    }
+
+    void reposition()
+    {
+        QWidget *p = parentWidget();
+        if (!p)
+            return;
+        int maxX = qMax(8, p->width() - width() - 8);
+        int maxY = qMax(8, p->height() - height() - 8);
+        if (_useCustomPos) {
+            int nx = qBound(8, int(std::round(_relX * maxX)), maxX);
+            int ny = qBound(8, int(std::round(_relY * maxY)), maxY);
+            move(nx, ny);
+            return;
+        }
+        switch (_corner) {
+        case 0: // Top-Left
+            move(14, 14);
+            break;
+        case 1: // Top-Right
+            move(qMax(14, p->width() - width() - 14), 14);
+            break;
+        case 2: // Bottom-Left (room above bottom-left attribution)
+            move(14, qMax(14, p->height() - height() - 28));
+            break;
+        case 3: // Bottom-Right
+        default:
+            move(qMax(14, p->width() - width() - 14), qMax(14, p->height() - height() - 14));
+            break;
+        }
+    }
+
+protected:
+    bool eventFilter(QObject *obj, QEvent *event) override
+    {
+        if (obj == parentWidget() && event->type() == QEvent::Resize) {
+            reposition();
+        }
+        return QFrame::eventFilter(obj, event);
+    }
+
+    void mousePressEvent(QMouseEvent *event) override
+    {
+        if (event->button() == Qt::LeftButton) {
+            _dragging = true;
+            _dragOffset = event->position().toPoint();
+            setCursor(Qt::ClosedHandCursor);
+            event->accept();
+            return;
+        }
+        QFrame::mousePressEvent(event);
+    }
+
+    void mouseMoveEvent(QMouseEvent *event) override
+    {
+        if (_dragging && parentWidget()) {
+            QWidget *p = parentWidget();
+            QPoint target = mapToParent(event->position().toPoint()) - _dragOffset;
+            int maxX = qMax(8, p->width() - width() - 8);
+            int maxY = qMax(8, p->height() - height() - 8);
+            int nx = qBound(8, target.x(), maxX);
+            int ny = qBound(8, target.y(), maxY);
+            move(nx, ny);
+            event->accept();
+            return;
+        }
+        QFrame::mouseMoveEvent(event);
+    }
+
+    void mouseReleaseEvent(QMouseEvent *event) override
+    {
+        if (_dragging && event->button() == Qt::LeftButton && parentWidget()) {
+            _dragging = false;
+            setCursor(Qt::OpenHandCursor);
+            QWidget *p = parentWidget();
+            int maxX = qMax(1, p->width() - width() - 8);
+            int maxY = qMax(1, p->height() - height() - 8);
+            _useCustomPos = true;
+            _relX = std::clamp(double(x()) / double(maxX), 0.0, 1.0);
+            _relY = std::clamp(double(y()) / double(maxY), 0.0, 1.0);
+            QSettings qs;
+            qs.setValue("legend/useCustomPos", true);
+            qs.setValue("legend/relX", _relX);
+            qs.setValue("legend/relY", _relY);
+            event->accept();
+            return;
+        }
+        QFrame::mouseReleaseEvent(event);
+    }
+
+private:
+    QVBoxLayout *_layout;
+    int _corner;
+    bool _useCustomPos;
+    double _relX;
+    double _relY;
+    bool _dragging;
+    QPoint _dragOffset;
 };
 
 MainWindow::MainWindow(QWidget * parent,
@@ -325,6 +538,10 @@ MainWindow::MainWindow(QWidget * parent,
     _glWidget->installEventFilter(badgeFilter);
     badgeFilter->reposition();
 
+    InMapLegendWidget *inMapLegend = new InMapLegendWidget(_glWidget);
+    if (!QSettings().value("legend/showInMap", false).toBool())
+        inMapLegend->hide();
+
     QAction *showDoneAct = new QAction("Show Finished Indicator", this);
     showDoneAct->setCheckable(true);
     showDoneAct->setChecked(showDone);
@@ -411,6 +628,21 @@ MainWindow::MainWindow(QWidget * parent,
     connect(_glWidget, SIGNAL(signalLayersSelected(QList<LayerId>)),
             _layerListWidget, SLOT(slotSetSelectedLayers(QList<LayerId>)));
 
+    QTimer *viewportRecolourTimer = new QTimer(this);
+    viewportRecolourTimer->setSingleShot(true);
+    connect(viewportRecolourTimer, &QTimer::timeout,
+            this, &MainWindow::slotReapplyTrackColouring);
+    connect(_glWidget, &GLWidget::signalViewChanged,
+            this, [this, viewportRecolourTimer]() {
+        if (_colourConfig.scaleMode == MetricScaleMode::ViewportPercentiles &&
+            (_colourConfig.mode == TrackColourMode::BySpeed ||
+             _colourConfig.mode == TrackColourMode::BySlope ||
+             _colourConfig.mode == TrackColourMode::ByElevation))
+        {
+            viewportRecolourTimer->start(180);
+        }
+    });
+
     /* About menu */
     _showAboutDialogAction = new QAction("About RunParticlesPlus", this);
     _showAboutDialogAction->setMenuRole(QAction::AboutRole);
@@ -481,6 +713,7 @@ MainWindow::MainWindow(QWidget * parent,
     });
 
     _loadBaseMap();
+    _updateLegendDialog();
 }
 
 MainWindow::~MainWindow()
@@ -654,12 +887,19 @@ MainWindow::_setupTrackColouringMenu()
     _scaleModeGroup = new QActionGroup(this);
     _scaleModeGroup->setExclusive(true);
 
-    QAction *pctAct = new QAction("Collection Percentiles (P10 / P25 / P50 / P75 / P90)", this);
+    QAction *pctAct = new QAction("Whole Dataset Percentiles (P10–P90)", this);
     pctAct->setCheckable(true);
     pctAct->setData(int(MetricScaleMode::CollectionPercentiles));
     pctAct->setChecked(_colourConfig.scaleMode == MetricScaleMode::CollectionPercentiles);
     _scaleModeGroup->addAction(pctAct);
     scaleMenu->addAction(pctAct);
+
+    QAction *vpPctAct = new QAction("Current View Area Percentiles (Dynamic Zoom)", this);
+    vpPctAct->setCheckable(true);
+    vpPctAct->setData(int(MetricScaleMode::ViewportPercentiles));
+    vpPctAct->setChecked(_colourConfig.scaleMode == MetricScaleMode::ViewportPercentiles);
+    _scaleModeGroup->addAction(vpPctAct);
+    scaleMenu->addAction(vpPctAct);
 
     QAction *absAct = new QAction("Absolute Range (Manual Min / Max)", this);
     absAct->setCheckable(true);
@@ -763,10 +1003,57 @@ MainWindow::_setupTrackColouringMenu()
     });
     scaleMenu->addAction(setEleRangeAct);
 
-    _showLegendAction = new QAction("Show Speed / Slope / Elevation Legend...", this);
+    _showLegendAction = new QAction("Show / Copy Speed, Slope & Elevation Legend...", this);
     connect(_showLegendAction, &QAction::triggered,
             this, &MainWindow::slotShowLegendDialog);
     colourMenu->addAction(_showLegendAction);
+
+    QMenu *inMapMenu = colourMenu->addMenu("In-Map Legend Overlay");
+    bool showInMap = QSettings().value("legend/showInMap", false).toBool();
+    QAction *showInMapAct = new QAction("Show Legend Inside Map Window", this);
+    showInMapAct->setCheckable(true);
+    showInMapAct->setChecked(showInMap);
+    connect(showInMapAct, &QAction::toggled, this, [this](bool enabled) {
+        QSettings().setValue("legend/showInMap", enabled);
+        _updateLegendDialog();
+    });
+    inMapMenu->addAction(showInMapAct);
+    inMapMenu->addSeparator();
+
+    QActionGroup *cornerGroup = new QActionGroup(this);
+    cornerGroup->setExclusive(true);
+    int curCorner = QSettings().value("legend/corner", 1).toInt();
+    bool useCustomPos = QSettings().value("legend/useCustomPos", false).toBool();
+    const char *cornerLabels[4] = {
+        "Position: Top-Left",
+        "Position: Top-Right",
+        "Position: Bottom-Left",
+        "Position: Bottom-Right"
+    };
+    for (int c = 0; c < 4; ++c) {
+        QAction *cAct = new QAction(cornerLabels[c], this);
+        cAct->setCheckable(true);
+        cAct->setData(c);
+        if (!useCustomPos && curCorner == c)
+            cAct->setChecked(true);
+        cornerGroup->addAction(cAct);
+        inMapMenu->addAction(cAct);
+    }
+    connect(cornerGroup, &QActionGroup::triggered, this, [this, showInMapAct](QAction *act) {
+        if (!act)
+            return;
+        int corner = act->data().toInt();
+        QSettings().setValue("legend/showInMap", true);
+        showInMapAct->setChecked(true);
+        if (auto *w = _glWidget->findChild<InMapLegendWidget*>("inMapLegend")) {
+            w->setCorner(corner);
+        }
+        _updateLegendDialog();
+    });
+    inMapMenu->addSeparator();
+    QAction *dragHintAct = new QAction("Tip: Drag legend on map for custom placement", this);
+    dragHintAct->setEnabled(false);
+    inMapMenu->addAction(dragHintAct);
 
     colourMenu->addSeparator();
 
@@ -832,6 +1119,7 @@ MainWindow::_applyBasemapSettings(bool ensureVisible)
             trk->setWhiteBackground(whiteBg);
         }
     }
+    _updateLegendDialog();
     _glWidget->update();
 }
 
@@ -1142,17 +1430,45 @@ MainWindow::slotReapplyTrackColouring()
     bool bySpeed = (_colourConfig.mode == TrackColourMode::BySpeed);
     bool bySlope = (_colourConfig.mode == TrackColourMode::BySlope);
     bool byEle   = (_colourConfig.mode == TrackColourMode::ByElevation);
+    bool isViewPct = (_colourConfig.scaleMode == MetricScaleMode::ViewportPercentiles);
+    bool isCollPct = (_colourConfig.scaleMode == MetricScaleMode::CollectionPercentiles);
 
-    if ((bySpeed || bySlope || byEle) &&
-        _colourConfig.scaleMode == MetricScaleMode::CollectionPercentiles)
+    if ((bySpeed || bySlope || byEle) && (isCollPct || isViewPct))
     {
+        LonLatBox viewArea = _glWidget->getViewArea();
+        double west = viewArea.upperLeft.x;
+        double north = viewArea.upperLeft.y;
+        double east = viewArea.lowerRight.x;
+        double south = viewArea.lowerRight.y;
+
         QVector<double> samples;
         for (const TrackLayerPtr &trk : trackLayers) {
+            if (!trk->visible())
+                continue;
+            if (isViewPct && viewArea.valid()) {
+                const BoundingBox &tb = trk->lonLatBounds();
+                if (tb.valid() &&
+                    (tb.lowerRight.x < west || tb.upperLeft.x > east ||
+                     tb.upperLeft.y < south || tb.lowerRight.y > north))
+                {
+                    continue;
+                }
+            }
+
+            const Track *rawTrack = trk->getTrack();
             const RawTrackMetrics &m = trk->rawMetrics();
             const int n = m.relTime.size();
+            if (isViewPct && viewArea.valid() && (!rawTrack || rawTrack->points.size() != n))
+                continue;
+
             for (int i = 0; i < n; ++i) {
                 if (m.isGap[i])
                     continue;
+                if (isViewPct && viewArea.valid()) {
+                    const LonLat &ll = rawTrack->points[i].pos;
+                    if (ll.x < west || ll.x > east || ll.y < south || ll.y > north)
+                        continue;
+                }
                 if (bySpeed && m.hasSpeed[i])
                     samples.append(double(m.speedKmh[i]));
                 else if (bySlope && m.hasSlope[i])
@@ -1211,6 +1527,129 @@ MainWindow::slotShowLegendDialog()
 void
 MainWindow::_updateLegendDialog()
 {
+    QString title;
+    QString subtitle;
+    QList<QPair<QColor, QString>> items;
+    QStringList plainLines;
+
+    bool bySpeed = (_colourConfig.mode == TrackColourMode::BySpeed);
+    bool bySlope = (_colourConfig.mode == TrackColourMode::BySlope);
+    bool byEle   = (_colourConfig.mode == TrackColourMode::ByElevation);
+
+    if (!bySpeed && !bySlope && !byEle) {
+        if (_colourConfig.mode == TrackColourMode::ByActivityType) {
+            title = "Track Colouring: By Activity Type";
+        } else {
+            const char *themeName = "Most Visually Distinct";
+            switch (_colourConfig.theme) {
+            case TrackColourTheme::RandomRGB:   themeName = "All RGB Colours Randomly"; break;
+            case TrackColourTheme::Pastels:     themeName = "Pastels"; break;
+            case TrackColourTheme::Neon:        themeName = "Neon / Vivid"; break;
+            case TrackColourTheme::WarmSunset:  themeName = "Warm Sunset"; break;
+            case TrackColourTheme::CoolOcean:   themeName = "Cool Ocean"; break;
+            case TrackColourTheme::EarthForest: themeName = "Earth & Forest"; break;
+            case TrackColourTheme::Distinct:    themeName = "Most Visually Distinct"; break;
+            }
+            title = QString("One Colour per Track (%1)").arg(themeName);
+        }
+        subtitle = "Switch Colouring mode to By Speed, By Slope, or By Elevation to inspect bands.";
+        plainLines << title;
+    } else {
+        QString unit = bySpeed ? "km/h" : (bySlope ? "%" : "m");
+        title = bySpeed ? "Speed Legend"
+              : (bySlope ? "Slope / Grade Legend" : "Elevation Legend");
+        bool isRocketPop = (_colourConfig.rampTheme == MetricRampTheme::RocketPop);
+        if (isRocketPop)
+            title += " (Rocket Pop)";
+        plainLines << title;
+
+        const QVector<QColor> &bands = TrackColourEngine::activeMetricPalette(_colourConfig);
+        const QStringList bandNames = isRocketPop
+            ? QStringList{"Deep Blue", "Blue", "Ice Blue-White", "Ice Red-White", "Red", "Deep Red"}
+            : QStringList{"Indigo", "Blue", "Green", "Yellow", "Orange", "Red"};
+        const QStringList bandEmoji = isRocketPop
+            ? QStringList{"🟦", "🟦", "⬜", "⬜", "🟥", "🟥"}
+            : QStringList{"🟪", "🟦", "🟩", "🟨", "🟧", "🟥"};
+
+        bool isViewPct = (_colourConfig.scaleMode == MetricScaleMode::ViewportPercentiles);
+        bool isCollPct = (_colourConfig.scaleMode == MetricScaleMode::CollectionPercentiles);
+
+        if (isCollPct || isViewPct) {
+            QString scopePrefix = isViewPct ? "Current view area percentiles"
+                                            : "Whole dataset percentiles";
+            if (_lastPercentiles.sampleCount == 0) {
+                subtitle = isViewPct
+                    ? QString("%1 (no GPS samples in current view)").arg(scopePrefix)
+                    : QString("%1 (load track files to compute)").arg(scopePrefix);
+                plainLines << QString("(%1)").arg(subtitle);
+            } else {
+                subtitle = QString("%1 (%2 GPS samples)")
+                               .arg(scopePrefix)
+                               .arg(_lastPercentiles.sampleCount);
+                plainLines << QString("(%1)").arg(subtitle);
+
+                const auto fmt = [&](double v) { return QString::number(v, 'f', 1); };
+                if (_colourConfig.rampStyle == RampStyle::SmoothGradient && isRocketPop) {
+                    QString note = QString("Smooth gradient: Blue (%1 %4) → White (%2 %4) → Red (%3 %4)")
+                                       .arg(fmt(_lastPercentiles.p10), fmt(_lastPercentiles.p50),
+                                            fmt(_lastPercentiles.p90), unit);
+                    items.append(qMakePair(QColor(), note));
+                    plainLines << note;
+                }
+                const QStringList rows = {
+                    QString("Under P10 (under %1 %2)").arg(fmt(_lastPercentiles.p10), unit),
+                    QString("P10–P25 (%1–%2 %3)").arg(fmt(_lastPercentiles.p10), fmt(_lastPercentiles.p25), unit),
+                    QString("P25–P50 (%1–%2 %3)").arg(fmt(_lastPercentiles.p25), fmt(_lastPercentiles.p50), unit),
+                    QString("P50–P75 (%1–%2 %3)").arg(fmt(_lastPercentiles.p50), fmt(_lastPercentiles.p75), unit),
+                    QString("P75–P90 (%1–%2 %3)").arg(fmt(_lastPercentiles.p75), fmt(_lastPercentiles.p90), unit),
+                    QString("Over P90 (over %1 %2)").arg(fmt(_lastPercentiles.p90), unit)
+                };
+                for (int i = 0; i < 6; ++i) {
+                    items.append(qMakePair(bands[i], rows[i]));
+                    plainLines << QString("%1 %2: %3").arg(bandEmoji[i], bandNames[i], rows[i]);
+                }
+            }
+        } else {
+            double lo = bySpeed ? _colourConfig.minSpeedKmh
+                                : (bySlope ? _colourConfig.minSlopePct : _colourConfig.minEleMeters);
+            double hi = bySpeed ? _colourConfig.maxSpeedKmh
+                                : (bySlope ? _colourConfig.maxSlopePct : _colourConfig.maxEleMeters);
+            subtitle = QString("Absolute range: %1 to %2 %3")
+                           .arg(lo, 0, 'f', 1)
+                           .arg(hi, 0, 'f', 1)
+                           .arg(unit);
+            plainLines << QString("(%1)").arg(subtitle);
+            double step = (hi - lo) / bands.size();
+            for (int i = 0; i < bands.size(); ++i) {
+                double a = lo + i * step;
+                double b = lo + (i + 1) * step;
+                QString r = QString("%1 – %2 %3")
+                                .arg(a, 0, 'f', 1)
+                                .arg(b, 0, 'f', 1)
+                                .arg(unit);
+                items.append(qMakePair(bands[i], r));
+                plainLines << QString("%1 %2: %3").arg(bandEmoji[i], bandNames[i], r);
+            }
+        }
+        items.append(qMakePair(TrackColourEngine::unknownDataColour(), QString("Unknown / No data")));
+        plainLines << "⬜ Slate Grey: Unknown / No data";
+    }
+
+    // Update optional In-Map Legend overlay
+    if (auto *inMap = _glWidget->findChild<InMapLegendWidget*>("inMapLegend")) {
+        bool showInMap = QSettings().value("legend/showInMap", false).toBool();
+        if (showInMap) {
+            QString provId = QSettings().value("tiles/providerId", "osm_dark").toString();
+            bool lightTheme = (provId == "none_white" || provId == "osm_colour" || provId == "opentopomap");
+            inMap->setContent(title, subtitle, items, lightTheme);
+            inMap->show();
+            inMap->raise();
+        } else {
+            inMap->hide();
+        }
+    }
+
+    // Update Legend Dialog if created
     if (!_legendDialog || !_legendLayout)
         return;
 
@@ -1220,9 +1659,7 @@ MainWindow::_updateLegendDialog()
         delete item;
     }
 
-    QStringList plainLines;
-
-    auto addRow = [this](const QColor &swatch, const QString &text, bool bold = false) {
+    auto addDialogRow = [this](const QColor &swatch, const QString &text, bool bold = false) {
         QWidget *row = new QWidget(_legendDialog);
         QHBoxLayout *hl = new QHBoxLayout(row);
         hl->setContentsMargins(0, 0, 0, 0);
@@ -1244,105 +1681,11 @@ MainWindow::_updateLegendDialog()
         _legendLayout->addWidget(row);
     };
 
-    bool bySpeed = (_colourConfig.mode == TrackColourMode::BySpeed);
-    bool bySlope = (_colourConfig.mode == TrackColourMode::BySlope);
-    bool byEle   = (_colourConfig.mode == TrackColourMode::ByElevation);
-
-    if (!bySpeed && !bySlope && !byEle) {
-        QString modeStr;
-        if (_colourConfig.mode == TrackColourMode::ByActivityType) {
-            modeStr = "Track Colouring: By Activity Type";
-        } else {
-            const char *themeName = "Most Visually Distinct";
-            switch (_colourConfig.theme) {
-            case TrackColourTheme::RandomRGB:   themeName = "All RGB Colours Randomly"; break;
-            case TrackColourTheme::Pastels:     themeName = "Pastels"; break;
-            case TrackColourTheme::Neon:        themeName = "Neon / Vivid"; break;
-            case TrackColourTheme::WarmSunset:  themeName = "Warm Sunset"; break;
-            case TrackColourTheme::CoolOcean:   themeName = "Cool Ocean"; break;
-            case TrackColourTheme::EarthForest: themeName = "Earth & Forest"; break;
-            case TrackColourTheme::Distinct:    themeName = "Most Visually Distinct"; break;
-            }
-            modeStr = QString("Track Colouring: One Colour per Track (%1)").arg(themeName);
-        }
-        addRow(QColor(), modeStr, true);
-        addRow(QColor(), "Switch Colouring mode to By Speed, By Slope, or By Elevation to inspect bands.");
-        plainLines << modeStr;
-    } else {
-        QString unit = bySpeed ? "km/h" : (bySlope ? "%" : "m");
-        QString title = bySpeed ? "Speed Legend"
-                      : (bySlope ? "Slope / Grade Legend" : "Elevation Legend");
-        bool isRocketPop = (_colourConfig.rampTheme == MetricRampTheme::RocketPop);
-        if (isRocketPop)
-            title += " (Rocket Pop)";
-        addRow(QColor(), title, true);
-        plainLines << title;
-
-        const QVector<QColor> &bands = TrackColourEngine::activeMetricPalette(_colourConfig);
-        const QStringList bandNames = isRocketPop
-            ? QStringList{"Deep Blue", "Blue", "Ice Blue-White", "Ice Red-White", "Red", "Deep Red"}
-            : QStringList{"Indigo", "Blue", "Green", "Yellow", "Orange", "Red"};
-        const QStringList bandEmoji = isRocketPop
-            ? QStringList{"🟦", "🟦", "⬜", "⬜", "🟥", "🟥"}
-            : QStringList{"🟪", "🟦", "🟩", "🟨", "🟧", "🟥"};
-
-        if (_colourConfig.scaleMode == MetricScaleMode::CollectionPercentiles) {
-            if (_lastPercentiles.sampleCount == 0) {
-                QString msg = "(Load track files to compute collection percentiles)";
-                addRow(QColor(), msg);
-                plainLines << msg;
-            } else {
-                QString sub = QString("(Collection percentiles across %1 GPS samples)")
-                                  .arg(_lastPercentiles.sampleCount);
-                addRow(QColor(), sub);
-                plainLines << sub;
-                const auto fmt = [&](double v) { return QString::number(v, 'f', 1); };
-                if (_colourConfig.rampStyle == RampStyle::SmoothGradient && isRocketPop) {
-                    QString note = QString("Smooth gradient: Blue (%1 %4) → White (%2 %4) → Red (%3 %4)")
-                                       .arg(fmt(_lastPercentiles.p10), fmt(_lastPercentiles.p50),
-                                            fmt(_lastPercentiles.p90), unit);
-                    addRow(QColor(), note);
-                    plainLines << note;
-                }
-                const QStringList rows = {
-                    QString("Under P10 (under %1 %2)").arg(fmt(_lastPercentiles.p10), unit),
-                    QString("P10–P25 (%1–%2 %3)").arg(fmt(_lastPercentiles.p10), fmt(_lastPercentiles.p25), unit),
-                    QString("P25–P50 (%1–%2 %3)").arg(fmt(_lastPercentiles.p25), fmt(_lastPercentiles.p50), unit),
-                    QString("P50–P75 (%1–%2 %3)").arg(fmt(_lastPercentiles.p50), fmt(_lastPercentiles.p75), unit),
-                    QString("P75–P90 (%1–%2 %3)").arg(fmt(_lastPercentiles.p75), fmt(_lastPercentiles.p90), unit),
-                    QString("Over P90 (over %1 %2)").arg(fmt(_lastPercentiles.p90), unit)
-                };
-                for (int i = 0; i < 6; ++i) {
-                    addRow(bands[i], rows[i]);
-                    plainLines << QString("%1 %2: %3").arg(bandEmoji[i], bandNames[i], rows[i]);
-                }
-            }
-        } else {
-            double lo = bySpeed ? _colourConfig.minSpeedKmh
-                                : (bySlope ? _colourConfig.minSlopePct : _colourConfig.minEleMeters);
-            double hi = bySpeed ? _colourConfig.maxSpeedKmh
-                                : (bySlope ? _colourConfig.maxSlopePct : _colourConfig.maxEleMeters);
-            QString sub = QString("(Absolute range: %1 to %2 %3)")
-                              .arg(lo, 0, 'f', 1)
-                              .arg(hi, 0, 'f', 1)
-                              .arg(unit);
-            addRow(QColor(), sub);
-            plainLines << sub;
-            double step = (hi - lo) / bands.size();
-            for (int i = 0; i < bands.size(); ++i) {
-                double a = lo + i * step;
-                double b = lo + (i + 1) * step;
-                QString r = QString("%1 – %2 %3")
-                                .arg(a, 0, 'f', 1)
-                                .arg(b, 0, 'f', 1)
-                                .arg(unit);
-                addRow(bands[i], r);
-                plainLines << QString("%1 %2: %3").arg(bandEmoji[i], bandNames[i], r);
-            }
-        }
-        addRow(TrackColourEngine::unknownDataColour(), "Unknown / No data");
-        plainLines << "⬜ Slate Grey: Unknown / No data";
-    }
+    addDialogRow(QColor(), title, true);
+    if (!subtitle.isEmpty())
+        addDialogRow(QColor(), subtitle);
+    for (const auto &entry : items)
+        addDialogRow(entry.first, entry.second);
 
     QPlainTextEdit *copyBox = new QPlainTextEdit(plainLines.join("\n"), _legendDialog);
     copyBox->setReadOnly(true);
