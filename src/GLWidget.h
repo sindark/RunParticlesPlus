@@ -10,6 +10,7 @@
 #ifndef GLWIDGET_H
 #define GLWIDGET_H
 
+#include <QElapsedTimer>
 #include <QOpenGLWidget>
 #include <QPoint>
 #include <QTimer>
@@ -87,6 +88,8 @@ protected:
 
     void wheelEvent(QWheelEvent *event);
 
+    void _updateViewCtx();
+
 protected slots:
     void _onTimeout();
 
@@ -98,6 +101,22 @@ protected:
     TimeCtx _timeCtx;
 
     QTimer *_timer;
+
+    QElapsedTimer _frameElapsed;
+
+    QElapsedTimer _bgCheckTimer;
+
+    MapPoint _center;
+
+    double _resolution;
+
+    double _playbackSpeed;
+
+    bool _playing;
+
+    bool _reverse;
+
+    bool _whiteBg;
 
     QPoint _lastPos;
 
