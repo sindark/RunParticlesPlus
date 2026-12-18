@@ -1,3 +1,12 @@
+/*
+ *  GLWidget.cpp
+ *  RunParticles
+ *
+ *  Created by Doug Letterman on 2/23/13.
+ *  Copyright 2013 Doug Letterman. All rights reserved.
+ *
+ */
+
 #include "GLWidget.h"
 
 #include <QMouseEvent>
@@ -10,85 +19,57 @@
 #include "GLUtil.h"
 #include "Settings.h"
 
+static const int FRAME_INTERVAL_MS = 16;
+
 GLWidget::GLWidget(QWidget *parent)
     : QOpenGLWidget(parent),
       _map(new Map(this)),
-      _playbackTimer(new QTimer(this)),
-      _playState(PLAY_PAUSED),
-      _playbackRate(60.0),
-      _isPanning(false),
-      _lockedLayerId(0),
-      _hasPendingFrameBox(false)
+      _timer(new QTimer(this)),
+      _dragging(false),
+      _lockedLayerId(0)
 {
     setWindowTitle("Map");
-    setMinimumSize(320, 240);
-    resize(800, 600);
-
-    _playbackTimer->setInterval(16);
-    connect(_playbackTimer, &QTimer::timeout, this, &GLWidget::_onPlaybackTimer);
+    setFocusPolicy(Qt::StrongFocus);
+    _timer->setInterval(FRAME_INTERVAL_MS);
+    connect(_timer, &QTimer::timeout, this, &GLWidget::_onTimeout);
     connect(_map, &Map::layerUpdated, this, QOverload<>::of(&GLWidget::update));
+    connect(_map, &Map::signalLayerClicked, this, &GLWidget::slotLayerClicked);
 }
 
 GLWidget::~GLWidget()
 {
 }
 
-void
-GLWidget::initializeGL()
+QSize
+GLWidget::minimumSizeHint() const
 {
-    QOpenGLFunctions_4_1_Core *f = GLUtil::gl();
-    f->glDisable(GL_DEPTH_TEST);
-    f->glEnable(GL_BLEND);
-    f->glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    return QSize(320, 240);
+}
+
+QSize
+GLWidget::sizeHint() const
+{
+    return QSize(800, 600);
+}
+
+double
+GLWidget::getMapSeconds() const
+{
+    return _timeCtx.getMapSeconds();
 }
 
 void
-GLWidget::resizeGL(int w, int h)
+GLWidget::setMapSeconds(double mapSeconds)
 {
-    _viewCtx.setViewportSize(w, h, devicePixelRatioF());
-    if (_hasPendingFrameBox) {
-        _hasPendingFrameBox = false;
-        frameLonLatBox(_pendingFrameBox);
-    }
+    _timeCtx.setMapSeconds(mapSeconds);
+    emit signalTimeChanged(_timeCtx.getMapSeconds());
+    update();
 }
 
 void
-GLWidget::paintGL()
+GLWidget::setPlaybackRate(double newRate)
 {
-    if (_lockedLayerId != 0) {
-        Layer *locked = _map->getLayer(_lockedLayerId);
-        if (locked) {
-            _viewCtx.setCenter(locked->position());
-        }
-    }
-
-    QOpenGLFunctions_4_1_Core *f = GLUtil::gl();
-    Settings settings;
-    ColorA bg = settings.getBackgroundColor();
-    f->glClearColor(bg.r, bg.g, bg.b, 1.0f);
-
-    QSettings tileQs;
-    QString tileProv = tileQs.value("tiles/providerId", "osm_dark").toString();
-    if (tileProv == "none_white") {
-        GLUtil::gl()->glClearColor(1.0f, 1.0f, 1.0f, 1.0f);
-    } else if (tileProv == "none_black") {
-        GLUtil::gl()->glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-    }
-    f->glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-
-    _map->draw(_viewCtx, _timeCtx);
-
-    const BoundingBox &curBounds = _viewCtx.getBoundingBox();
-    if (curBounds.valid() &&
-        (!_lastEmittedViewBounds.valid() ||
-         curBounds.upperLeft.x != _lastEmittedViewBounds.upperLeft.x ||
-         curBounds.upperLeft.y != _lastEmittedViewBounds.upperLeft.y ||
-         curBounds.lowerRight.x != _lastEmittedViewBounds.lowerRight.x ||
-         curBounds.lowerRight.y != _lastEmittedViewBounds.lowerRight.y))
-    {
-        _lastEmittedViewBounds = curBounds;
-        emit signalViewChanged();
-    }
+    _timeCtx.setPlaybackRate(newRate);
 }
 
 LonLatBox
@@ -106,12 +87,6 @@ GLWidget::frameLonLatBox(const LonLatBox &box)
 {
     if (!box.valid())
         return;
-
-    if (width() <= 0 || height() <= 0) {
-        _pendingFrameBox = box;
-        _hasPendingFrameBox = true;
-        return;
-    }
 
     _lockedLayerId = 0;
     const Projection &proj = _map->getProjection();
@@ -132,60 +107,61 @@ GLWidget::frameLonLatBox(const LonLatBox &box)
     update();
 }
 
-void
-GLWidget::setPlaybackRate(double rate)
+MapPoint
+GLWidget::screenPointToMapPoint(const QPoint &pt) const
 {
-    _playbackRate = rate;
-}
-
-void
-GLWidget::setMapSeconds(double seconds)
-{
-    _timeCtx.setMapSeconds(seconds);
-    emit signalTimeChanged(_timeCtx.getMapSeconds());
-    update();
+    double res = _viewCtx.getResolution();
+    MapPoint center = _viewCtx.getCenter();
+    double dx = (double(pt.x()) - double(width()) * 0.5) * res;
+    double dy = (double(pt.y()) - double(height()) * 0.5) * res;
+    return MapPoint(center.x + dx, center.y + dy);
 }
 
 void
 GLWidget::slotPlay()
 {
-    _playState = PLAY_FORWARD;
-    _frameTimer.restart();
-    if (!_playbackTimer->isActive())
-        _playbackTimer->start();
+    _timeCtx.play();
+    if (!_timer->isActive())
+        _timer->start();
 }
 
 void
 GLWidget::slotReverse()
 {
-    _playState = PLAY_REVERSE;
-    _frameTimer.restart();
-    if (!_playbackTimer->isActive())
-        _playbackTimer->start();
+    _timeCtx.reverse();
+    if (!_timer->isActive())
+        _timer->start();
 }
 
 void
 GLWidget::slotPause()
 {
-    _playState = PLAY_PAUSED;
-    _playbackTimer->stop();
+    _timeCtx.pause();
+    _timer->stop();
 }
 
 void
 GLWidget::slotRewind()
 {
-    _timeCtx.setMapSeconds(0.0);
-    emit signalTimeChanged(0.0);
+    _timeCtx.rewind();
+    emit signalTimeChanged(_timeCtx.getMapSeconds());
     update();
 }
 
 void
 GLWidget::slotTogglePlayPause()
 {
-    if (_playState == PLAY_PAUSED)
-        slotPlay();
-    else
+    if (_timeCtx.isPlaying())
         slotPause();
+    else
+        slotPlay();
+}
+
+void
+GLWidget::slotSelectLayers(const QList<LayerId> &layerIds)
+{
+    _viewCtx.setSelectedLayers(layerIds);
+    update();
 }
 
 void
@@ -233,13 +209,6 @@ GLWidget::slotFrameLayers(const QList<LayerId> &layerIds)
 }
 
 void
-GLWidget::slotSelectLayers(const QList<LayerId> &layerIds)
-{
-    _viewCtx.setSelectedLayers(layerIds);
-    update();
-}
-
-void
 GLWidget::slotLockViewToLayer(LayerId layerId)
 {
     _lockedLayerId = layerId;
@@ -247,59 +216,84 @@ GLWidget::slotLockViewToLayer(LayerId layerId)
 }
 
 void
-GLWidget::_onPlaybackTimer()
+GLWidget::slotLayerClicked(LayerId layerId)
 {
-    if (_playState == PLAY_PAUSED)
-        return;
+    QList<LayerId> ids;
+    ids << layerId;
+    slotSelectLayers(ids);
+    emit signalLayersSelected(ids);
+}
 
-    double dt = double(_frameTimer.restart()) / 1000.0;
-    double cur = _timeCtx.getMapSeconds();
-    double maxDur = double(_map->getDuration());
+void
+GLWidget::initializeGL()
+{
+    QOpenGLFunctions_4_1_Core *f = GLUtil::gl();
+    f->glDisable(GL_DEPTH_TEST);
+    f->glEnable(GL_BLEND);
+    f->glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+}
 
-    if (_playState == PLAY_FORWARD) {
-        cur += dt * _playbackRate;
-        if (maxDur > 0.0 && cur >= maxDur) {
-            cur = maxDur;
-            slotPause();
-        }
-    } else if (_playState == PLAY_REVERSE) {
-        cur -= dt * _playbackRate;
-        if (cur <= 0.0) {
-            cur = 0.0;
-            slotPause();
+void
+GLWidget::resizeGL(int width, int height)
+{
+    _viewCtx.setViewportSize(width, height, devicePixelRatioF());
+}
+
+void
+GLWidget::paintGL()
+{
+    if (_lockedLayerId != 0) {
+        Layer *locked = _map->getLayer(_lockedLayerId);
+        if (locked) {
+            _viewCtx.setCenter(locked->position());
         }
     }
 
-    _timeCtx.setMapSeconds(cur);
-    emit signalTimeChanged(cur);
-    update();
-}
+    QOpenGLFunctions_4_1_Core *f = GLUtil::gl();
+    Settings settings;
+    Vec4f bg = settings.getBackgroundColor();
+    f->glClearColor(bg.x, bg.y, bg.z, 1.0f);
 
-MapPoint
-GLWidget::screenPointToMapPoint(const QPoint &screenPt) const
-{
-    double res = _viewCtx.getResolution();
-    MapPoint center = _viewCtx.getCenter();
-    double dx = (double(screenPt.x()) - double(width()) * 0.5) * res;
-    double dy = (double(screenPt.y()) - double(height()) * 0.5) * res;
-    return MapPoint(center.x + dx, center.y + dy);
+    QSettings tileQs;
+    QString tileProv = tileQs.value("tiles/providerId", "osm_dark").toString();
+    if (tileProv == "none_white") {
+        f->glClearColor(1.0f, 1.0f, 1.0f, 1.0f);
+    } else if (tileProv == "none_black") {
+        f->glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    }
+    f->glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+    _map->draw(_viewCtx, _timeCtx);
+
+    const BoundingBox &curBounds = _viewCtx.getBoundingBox();
+    if (curBounds.valid() &&
+        (!_lastEmittedViewBounds.valid() ||
+         curBounds.upperLeft.x != _lastEmittedViewBounds.upperLeft.x ||
+         curBounds.upperLeft.y != _lastEmittedViewBounds.upperLeft.y ||
+         curBounds.lowerRight.x != _lastEmittedViewBounds.lowerRight.x ||
+         curBounds.lowerRight.y != _lastEmittedViewBounds.lowerRight.y))
+    {
+        _lastEmittedViewBounds = curBounds;
+        emit signalViewChanged();
+    }
 }
 
 void
 GLWidget::mousePressEvent(QMouseEvent *event)
 {
     if (event->button() == Qt::LeftButton) {
-        _isPanning = true;
-        _lastMousePos = event->pos();
+        _lastPos = event->pos();
+        _mouseDownPos = event->pos();
+        _dragging = true;
     }
 }
 
 void
 GLWidget::mouseMoveEvent(QMouseEvent *event)
 {
-    if (_isPanning) {
-        QPoint delta = event->pos() - _lastMousePos;
-        _lastMousePos = event->pos();
+    if (_dragging) {
+        QPoint delta = event->pos() - _lastPos;
+        _lastPos = event->pos();
         if (!delta.isNull()) {
             _lockedLayerId = 0;
             double res = _viewCtx.getResolution();
@@ -316,10 +310,14 @@ void
 GLWidget::mouseReleaseEvent(QMouseEvent *event)
 {
     if (event->button() == Qt::LeftButton) {
-        _isPanning = false;
-        MapPoint mapPoint = screenPointToMapPoint(QPoint(event->position().x(),
-                                                         height() - event->position().y()));
-        Q_UNUSED(mapPoint);
+        _dragging = false;
+        QPoint moveDelta = event->pos() - _mouseDownPos;
+        if (moveDelta.manhattanLength() < 4) {
+            MapPoint mapPoint = screenPointToMapPoint(
+                QPoint(int(event->position().x()),
+                       height() - int(event->position().y())));
+            _map->onMapClicked(mapPoint, _viewCtx);
+        }
     }
 }
 
@@ -328,7 +326,37 @@ GLWidget::wheelEvent(QWheelEvent *event)
 {
     double numDegrees = double(event->angleDelta().y()) / 8.0;
     double factor = std::pow(0.99, numDegrees);
-    double newRes = std::clamp(_viewCtx.getResolution() * factor, 0.25, 50000.0);
-    _viewCtx.setResolution(newRes);
+    double oldRes = _viewCtx.getResolution();
+    double newRes = std::clamp(oldRes * factor, 0.25, 50000.0);
+    if (newRes != oldRes) {
+        QPoint cursorPt(int(event->position().x()),
+                        height() - int(event->position().y()));
+        MapPoint before = screenPointToMapPoint(cursorPt);
+        _viewCtx.setResolution(newRes);
+        MapPoint after = screenPointToMapPoint(cursorPt);
+        MapPoint c = _viewCtx.getCenter();
+        c.x += (before.x - after.x);
+        c.y += (before.y - after.y);
+        _viewCtx.setCenter(c);
+        update();
+    }
+}
+
+void
+GLWidget::_onTimeout()
+{
+    _timeCtx.update();
+    double cur = _timeCtx.getMapSeconds();
+    double maxDur = double(_map->getDuration());
+    if (_timeCtx.isPlaying() && maxDur > 0.0 && cur >= maxDur) {
+        cur = maxDur;
+        _timeCtx.setMapSeconds(cur);
+        slotPause();
+    } else if (!_timeCtx.isPlaying() && cur <= 0.0) {
+        cur = 0.0;
+        _timeCtx.setMapSeconds(cur);
+        slotPause();
+    }
+    emit signalTimeChanged(cur);
     update();
 }
