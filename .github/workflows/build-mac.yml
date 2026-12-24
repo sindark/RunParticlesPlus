@@ -1,40 +1,42 @@
-name: Build macOS App
+name: Build macOS
 
 on:
   push:
-    branches: [ master ]
+    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
-  build-mac:
+  build:
     runs-on: macos-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout repo
         uses: actions/checkout@v6
 
-      - name: Install Qt 6 and glm via Homebrew
+      - name: Install Qt6 and GLM
         run: |
           brew install qt glm
+          echo "$(brew --prefix qt)/bin" >> $GITHUB_PATH
 
-      - name: Configure and build with qmake
+      - name: Generate RunParticlesPlus App Icon
         run: |
-          QT_PREFIX="$(brew --prefix qt)"
-          GLM_INCLUDE="$(brew --prefix glm)/include"
-          cd xcode
-          "$QT_PREFIX/bin/qmake" RunParticles.pro "GLM_DIR=$GLM_INCLUDE"
-          make -j"$(sysctl -n hw.ncpu)"
+          swift resources/make_icon.swift resources/RunParticles.icns
 
-      - name: Bundle Qt frameworks and ad-hoc sign
+      - name: Build RunParticlesPlus
         run: |
-          QT_PREFIX="$(brew --prefix qt)"
           cd xcode
-          "$QT_PREFIX/bin/macdeployqt" RunParticlesPlus.app -always-overwrite
+          qmake RunParticles.pro
+          make -j$(sysctl -n hw.ncpu)
+
+      - name: Bundle & Ad-Hoc Sign
+        run: |
+          cd xcode
+          macdeployqt RunParticlesPlus.app
           codesign --force --deep --sign - RunParticlesPlus.app
-          ditto -c -k --sequesterRsrc --keepParent RunParticlesPlus.app RunParticlesPlus-macOS.zip
+          ditto -c -k --sequesterRsrc --keepParent RunParticlesPlus.app ../RunParticlesPlus-macOS.zip
 
-      - name: Upload macOS app artifact
+      - name: Upload Artifact
         uses: actions/upload-artifact@v6
         with:
           name: RunParticlesPlus-macOS
-          path: xcode/RunParticlesPlus-macOS.zip
+          path: RunParticlesPlus-macOS.zip
