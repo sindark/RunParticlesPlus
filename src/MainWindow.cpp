@@ -22,6 +22,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFrame>
+#include <QGraphicsDropShadowEffect>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QInputDialog>
@@ -199,6 +200,34 @@ protected:
 private:
     QWidget *_host;
     QLabel *_badge;
+};
+
+class BottomRightBadgeFilter : public QObject
+{
+public:
+    BottomRightBadgeFilter(QWidget *host, QWidget *overlay)
+        : QObject(host), _host(host), _overlay(overlay) {}
+
+    void reposition()
+    {
+        if (_host && _overlay) {
+            _overlay->adjustSize();
+            _overlay->move(std::max(0, _host->width() - _overlay->width() - 14),
+                           std::max(0, _host->height() - _overlay->height() - 12));
+        }
+    }
+
+protected:
+    bool eventFilter(QObject *obj, QEvent *ev) override
+    {
+        if (obj == _host && (ev->type() == QEvent::Resize || ev->type() == QEvent::Show))
+            reposition();
+        return false;
+    }
+
+private:
+    QWidget *_host;
+    QWidget *_overlay;
 };
 
 class InMapLegendWidget : public QFrame
@@ -426,6 +455,10 @@ MainWindow::MainWindow(QWidget * parent,
     _numPendingLayers(0),
     _aboutDialog(new AboutDialog(this)),
     _settings(new Settings(this)),
+    _resetShortcut(nullptr),
+    _speedDownShortcut(nullptr),
+    _speedUpShortcut(nullptr),
+    _speedPlusShortcut(nullptr),
     _undoStack(new QUndoStack(this)),
     _deferredUpdateTimer(new QTimer(this)),
     _recolourTimer(new QTimer(this)),
@@ -553,6 +586,23 @@ MainWindow::MainWindow(QWidget * parent,
     FinishedBadgeFilter *badgeFilter = new FinishedBadgeFilter(_glWidget, finishedBadge);
     _glWidget->installEventFilter(badgeFilter);
     badgeFilter->reposition();
+
+    QLabel *speedIndicator = new QLabel(_glWidget);
+    speedIndicator->setObjectName("hotkeySpeedIndicator");
+    speedIndicator->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    speedIndicator->setAlignment(Qt::AlignRight | Qt::AlignBottom);
+    QGraphicsDropShadowEffect *speedShadow = new QGraphicsDropShadowEffect(speedIndicator);
+    speedShadow->setBlurRadius(6.0);
+    speedShadow->setOffset(0.0, 1.0);
+    speedIndicator->setGraphicsEffect(speedShadow);
+    speedIndicator->hide();
+    BottomRightBadgeFilter *speedFilter = new BottomRightBadgeFilter(_glWidget, speedIndicator);
+    _glWidget->installEventFilter(speedFilter);
+
+    QTimer *speedHideTimer = new QTimer(this);
+    speedHideTimer->setObjectName("hotkeySpeedHideTimer");
+    speedHideTimer->setSingleShot(true);
+    connect(speedHideTimer, &QTimer::timeout, speedIndicator, &QLabel::hide);
 
     InMapLegendWidget *inMapLegend = new InMapLegendWidget(_glWidget);
     if (!QSettings().value("legend/showInMap", false).toBool())
@@ -1726,6 +1776,62 @@ MainWindow::_updateLegendDialog()
 }
 
 void
+MainWindow::_showHotkeySpeedIndicator(const QString &speedText)
+{
+    QLabel *lbl = _glWidget->findChild<QLabel*>("hotkeySpeedIndicator");
+    if (!lbl || speedText.isEmpty())
+        return;
+
+    QSettings qs;
+    QString provId = qs.value("tiles/providerId", "osm_dark").toString();
+    int overrideMode = qs.value("tiles/colorModeOverride", -1).toInt();
+    float brightness = qs.value("tiles/brightness", 1.0f).toFloat();
+
+    bool lightBg = false;
+    if (provId == "none_white") {
+        lightBg = true;
+    } else if (provId == "none_black") {
+        lightBg = false;
+    } else {
+        TileProvider prov = OsmTileSource::providerById(provId);
+        int colorMode = (overrideMode == 0 || overrideMode == 1)
+                            ? overrideMode
+                            : prov.defaultColorMode;
+        bool isAerialOrDark = (provId == "google_aerial" ||
+                               provId == "google_aerial_labels" ||
+                               provId == "google_official" ||
+                               provId == "esri_imagery" ||
+                               provId == "carto_dark");
+        lightBg = (!isAerialOrDark && colorMode == 1 && brightness >= 0.5f);
+    }
+
+    QString textColour = lightBg ? "#111827" : "#F8FAFC";
+    QColor shadowColour = lightBg ? QColor(255, 255, 255, 220) : QColor(0, 0, 0, 220);
+
+    if (auto *fx = qobject_cast<QGraphicsDropShadowEffect*>(lbl->graphicsEffect())) {
+        fx->setColor(shadowColour);
+    }
+    lbl->setStyleSheet(QString(
+        "QLabel#hotkeySpeedIndicator {"
+        "  color: %1;"
+        "  background: transparent;"
+        "  border: none;"
+        "  font-size: 16px;"
+        "  font-weight: 600;"
+        "}").arg(textColour));
+    lbl->setText(QString("Speed: %1").arg(speedText));
+    lbl->adjustSize();
+    lbl->move(std::max(0, _glWidget->width() - lbl->width() - 14),
+              std::max(0, _glWidget->height() - lbl->height() - 12));
+    lbl->show();
+    lbl->raise();
+
+    if (QTimer *t = findChild<QTimer*>("hotkeySpeedHideTimer")) {
+        t->start(3000);
+    }
+}
+
+void
 MainWindow::slotCentreOnToronto()
 {
     _glWidget->frameLonLatBox(LonLatBox(-79.465, 43.712, -79.325, 43.628));
@@ -1756,6 +1862,34 @@ MainWindow::_setupShortcuts()
     _pauseShortcut->setContext(Qt::ApplicationShortcut);
     connect(_pauseShortcut, SIGNAL(activated()),
             _glWidget, SLOT(slotPause()));
+
+    _resetShortcut = new QShortcut(QKeySequence(Qt::Key_R), _playbackWidget);
+    _resetShortcut->setContext(Qt::ApplicationShortcut);
+    connect(_resetShortcut, &QShortcut::activated, this, [this]() {
+        _glWidget->slotPause();
+        _glWidget->slotRewind();
+    });
+
+    _speedDownShortcut = new QShortcut(QKeySequence(Qt::Key_Minus), _playbackWidget);
+    _speedDownShortcut->setContext(Qt::ApplicationShortcut);
+    connect(_speedDownShortcut, &QShortcut::activated, this, [this]() {
+        QString speedText = _playbackWidget->stepPlaybackRate(-1);
+        _showHotkeySpeedIndicator(speedText);
+    });
+
+    _speedUpShortcut = new QShortcut(QKeySequence(Qt::Key_Equal), _playbackWidget);
+    _speedUpShortcut->setContext(Qt::ApplicationShortcut);
+    connect(_speedUpShortcut, &QShortcut::activated, this, [this]() {
+        QString speedText = _playbackWidget->stepPlaybackRate(1);
+        _showHotkeySpeedIndicator(speedText);
+    });
+
+    _speedPlusShortcut = new QShortcut(QKeySequence(Qt::Key_Plus), _playbackWidget);
+    _speedPlusShortcut->setContext(Qt::ApplicationShortcut);
+    connect(_speedPlusShortcut, &QShortcut::activated, this, [this]() {
+        QString speedText = _playbackWidget->stepPlaybackRate(1);
+        _showHotkeySpeedIndicator(speedText);
+    });
 
     _addLayerShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_A),
                                       _playbackWidget);
