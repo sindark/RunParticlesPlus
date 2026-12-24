@@ -1,68 +1,110 @@
-//
-//  PlaybackWidget.cpp
-//  RunParticles
-//
-//  Created by Doug Letterman on 10/26/14.
-//
-//
+/*
+ *  PlaybackWidget.cpp
+ *  RunParticles
+ *
+ *  Created by Doug Letterman on 3/23/13.
+ *  Copyright 2013 Doug Letterman. All rights reserved.
+ *
+ */
 
 #include "PlaybackWidget.h"
 
-#include <QGridLayout>
+#include <QComboBox>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QProgressBar>
+#include <QPushButton>
+#include <QSlider>
 #include <QVBoxLayout>
+
+#include <algorithm>
 
 #include "Util.h"
 
 PlaybackWidget::PlaybackWidget(QWidget *parent) :
-    QWidget(parent)
+    QWidget(parent),
+    _currentTimeLineEdit(new QLineEdit()),
+    _playButton(new QPushButton(">")),
+    _reverseButton(new QPushButton("<")),
+    _pauseButton(new QPushButton("||")),
+    _rewindButton(new QPushButton("|<<")),
+    _slider(new QSlider(Qt::Horizontal)),
+    _playSpeedCombo(new QComboBox()),
+    _progressBar(new QProgressBar()),
+    _statusLabel(new QLabel())
 {
-    setObjectName("PlaybackWidget");
-    setWindowTitle("Playback controls");
-    _rewindButton = new QPushButton(QString::fromUtf8("\u25C0\u25C0"), this);//<<
-    _backButton = new QPushButton(QString::fromUtf8("\u25C0"), this); // <
-    _pauseButton = new QPushButton(QString::fromUtf8("\u2588"), this); // [ ]
-    _forwardButton = new QPushButton(QString::fromUtf8("\u25BA"), this); // >
-    _playSpeedCombo = new QComboBox(this);
-    _playSpeedCombo->addItem("1x");
-    _playSpeedCombo->addItem("2x");
-    _playSpeedCombo->addItem("4x");
-    _playSpeedCombo->addItem("8x");
-    _playSpeedCombo->addItem("16x");
-    _playSpeedCombo->addItem("32x");
-    _playSpeedCombo->addItem("64x");
-    _playSpeedCombo->addItem("128x");
-    _playSpeedCombo->addItem("256x");
-    _slider = new QSlider(Qt::Horizontal, this);
-    _currentTimeLineEdit = new QLineEdit(this);
+    setWindowTitle("Playback");
+
     _currentTimeLineEdit->setReadOnly(true);
-    _currentTimeLineEdit->setText("0");
-    _currentTimeLineEdit->setAlignment(Qt::AlignRight);
-    _statusBar = new QStatusBar(this);
-    _progressBar = new QProgressBar();
-    _statusBar->addPermanentWidget(_progressBar);
-    _statusBar->show();
-    _layoutPlaybackControls();
-    
-    /* connect the buttons up to relay signals */
-    connect(_rewindButton, SIGNAL(clicked()), SIGNAL(signalRewind()));
-    connect(_backButton, SIGNAL(clicked()), SIGNAL(signalBack()));
+    _currentTimeLineEdit->setAlignment(Qt::AlignHCenter);
+
+    _playSpeedCombo->addItem("1x", QVariant(1.0));
+    _playSpeedCombo->addItem("2x", QVariant(2.0));
+    _playSpeedCombo->addItem("4x", QVariant(4.0));
+    _playSpeedCombo->addItem("8x", QVariant(8.0));
+    _playSpeedCombo->addItem("16x", QVariant(16.0));
+    _playSpeedCombo->addItem("32x", QVariant(32.0));
+    _playSpeedCombo->addItem("64x", QVariant(64.0));
+    _playSpeedCombo->addItem("128x", QVariant(128.0));
+    _playSpeedCombo->addItem("256x", QVariant(256.0));
+    _playSpeedCombo->addItem("512x", QVariant(512.0));
+    _playSpeedCombo->addItem("1024x", QVariant(1024.0));
+    _playSpeedCombo->addItem("2048x", QVariant(2048.0));
+    _playSpeedCombo->addItem("4096x", QVariant(4096.0));
+
+    _progressBar->setVisible(false);
+    _statusLabel->setVisible(false);
+
+    connect(_playButton, SIGNAL(clicked()), SIGNAL(signalForward()));
+    connect(_reverseButton, SIGNAL(clicked()), SIGNAL(signalBack()));
     connect(_pauseButton, SIGNAL(clicked()), SIGNAL(signalPause()));
-    connect(_forwardButton, SIGNAL(clicked()), SIGNAL(signalForward()));
-    connect(_playSpeedCombo, SIGNAL(textActivated(QString)),
-            this, SLOT(slotPlaybackRateChanged(const QString&)));
+    connect(_rewindButton, SIGNAL(clicked()), SIGNAL(signalRewind()));
     connect(_slider, SIGNAL(valueChanged(int)),
             SIGNAL(signalTimeSliderChanged(int)));
-    setTimeSliderMaximum(1800);
-    hideProgress();
+    connect(_playSpeedCombo, SIGNAL(activated(int)),
+            this, SLOT(slotPlaybackRateChanged(int)));
+
+    QVBoxLayout *myVLayout = new QVBoxLayout();
+    QHBoxLayout *myHLayout = new QHBoxLayout();
+    myHLayout->addWidget(_rewindButton);
+    myHLayout->addWidget(_reverseButton);
+    myHLayout->addWidget(_pauseButton);
+    myHLayout->addWidget(_playButton);
+    myHLayout->addWidget(_playSpeedCombo);
+    myVLayout->addWidget(_currentTimeLineEdit);
+    myVLayout->addWidget(_slider);
+    myVLayout->addLayout(myHLayout);
+    myVLayout->addWidget(_progressBar);
+    myVLayout->addWidget(_statusLabel);
+    setLayout(myVLayout);
 }
 
-double
-PlaybackWidget::getPlaybackRate() const
+PlaybackWidget::~PlaybackWidget()
 {
-    QString rate = _playSpeedCombo->currentText();
-    if (rate.endsWith("x"))
-        rate.chop(1);
-    return rate.toDouble();
+
+}
+
+void
+PlaybackWidget::setTimeSliderMaximum(int maxSeconds)
+{
+    _slider->setMaximum(maxSeconds);
+}
+
+QString
+PlaybackWidget::stepPlaybackRate(int delta)
+{
+    if (!_playSpeedCombo || _playSpeedCombo->count() == 0)
+        return QString();
+
+    int cur = _playSpeedCombo->currentIndex();
+    int next = std::clamp(cur + delta, 0, _playSpeedCombo->count() - 1);
+    if (next != cur) {
+        _playSpeedCombo->setCurrentIndex(next);
+        double newRate = _playSpeedCombo->itemData(next).toDouble();
+        emit signalPlaybackRateChanged(newRate);
+    }
+    return _playSpeedCombo->currentText();
 }
 
 void
@@ -76,67 +118,26 @@ PlaybackWidget::setTime(double mapSeconds)
 }
 
 void
-PlaybackWidget::setTimeSliderMaximum(int max)
+PlaybackWidget::updateStatus(const QString &msg, float pctDone)
 {
-    _slider->setMaximum(max);
-}
-
-void
-PlaybackWidget::updateStatus(const QString &message, int total, int done)
-{
-    if (done < total)
-        _progressBar->show();
-    _statusBar->showMessage(message);
-    _progressBar->setMaximum(total);
-    _progressBar->setValue(done);
+    if (!_progressBar->isVisible())
+        _progressBar->setVisible(true);
+    if (!_statusLabel->isVisible())
+        _statusLabel->setVisible(true);
+    _progressBar->setValue(int(pctDone * 100.f));
+    _statusLabel->setText(msg);
 }
 
 void
 PlaybackWidget::hideProgress()
 {
-    _progressBar->hide();
-    _statusBar->clearMessage();
+    _progressBar->setVisible(false);
+    _statusLabel->setVisible(false);
 }
 
 void
-PlaybackWidget::slotPlaybackRateChanged(const QString &rate)
+PlaybackWidget::slotPlaybackRateChanged(int index)
 {
-    QString myRate = rate;
-    if (myRate.endsWith("x"))
-        myRate.chop(1);
-    bool ok = false;
-    double theRate = myRate.toDouble(&ok);
-    if (ok)
-        emit signalPlaybackRateChanged(theRate);
-}
-
-void
-PlaybackWidget::_layoutPlaybackControls()
-{
-    QVBoxLayout *mainCol = new QVBoxLayout(this);
-    mainCol->setContentsMargins(0, 0, 0, 0);
-    mainCol->setSpacing(2);
-    QGridLayout *layout = new QGridLayout();
-    layout->setContentsMargins(8, 8, 8, 8);
-    layout->setSpacing(8);
-    layout->addWidget(_rewindButton, 0, 0);
-    layout->addWidget(_backButton, 0, 1);
-    layout->addWidget(_pauseButton, 0, 2);
-    layout->addWidget(_forwardButton, 0, 3);
-    layout->addWidget(_playSpeedCombo, 0, 4);
-    layout->addWidget(_slider, 1, 0, 1, 4);
-    layout->addWidget(_currentTimeLineEdit, 1, 4);
-    for (int i=0; i < layout->columnCount()-1; i++)
-        layout->setColumnStretch(i, 1);
-    layout->setColumnMinimumWidth(4, 100);
-    layout->setRowStretch(0, 2);
-    /* make the buttons expand vertically */
-    _rewindButton->setSizePolicy(QSizePolicy::Preferred,
-                                 QSizePolicy::Expanding);
-    _backButton->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
-    _pauseButton->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
-    _forwardButton->setSizePolicy(QSizePolicy::Preferred,
-                                  QSizePolicy::Expanding);
-    mainCol->addLayout(layout);
-    mainCol->addWidget(_statusBar);
+    double newRate = _playSpeedCombo->itemData(index).toDouble();
+    emit signalPlaybackRateChanged(newRate);
 }
