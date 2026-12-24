@@ -1,58 +1,78 @@
-//
-//  PlaybackWidget.h
-//  RunParticles
-//
-//  Created by Doug Letterman on 10/26/14.
-//
-//
+/*
+ *  PlaybackWidget.h
+ *  RunParticles
+ *
+ *  Created by Doug Letterman on 3/23/13.
+ *  Copyright 2013 Doug Letterman. All rights reserved.
+ *
+ */
 
-#ifndef __RunParticles__PlaybackWidget__
-#define __RunParticles__PlaybackWidget__
+#ifndef PLAYBACKWIDGET_H
+#define PLAYBACKWIDGET_H
 
-#include <QComboBox>
-#include <QLineEdit>
 #include <QWidget>
-#include <QProgressBar>
-#include <QPushButton>
-#include <QSlider>
-#include <QStatusBar>
+
+class QComboBox;
+class QLabel;
+class QLineEdit;
+class QProgressBar;
+class QPushButton;
+class QSlider;
 
 class PlaybackWidget : public QWidget
 {
     Q_OBJECT
-    
+
 public:
-    PlaybackWidget(QWidget *parent=NULL);
-    
-    virtual ~PlaybackWidget() { };
-    
-    double getPlaybackRate() const;
-    
+    PlaybackWidget(QWidget *parent = 0);
+
+    ~PlaybackWidget();
+
+    void setTimeSliderMaximum(int maxSeconds);
+
+    QString stepPlaybackRate(int delta);
+
 public slots:
-    void setTime(double);
-    void setTimeSliderMaximum(int);
-    void updateStatus(const QString &message, int total, int done);
+    void setTime(double mapSeconds);
+
+    void updateStatus(const QString &msg, float pctDone);
+
     void hideProgress();
-    void slotPlaybackRateChanged(const QString &rate);
-    
+
 signals:
-    void signalRewind();
-    void signalBack();
-    void signalPause();
     void signalForward();
-    void signalPlaybackRateChanged(double);
-    void signalTimeSliderChanged(int);
-    
+
+    void signalBack();
+
+    void signalPause();
+
+    void signalRewind();
+
+    void signalTimeSliderChanged(int seconds);
+
+    void signalPlaybackRateChanged(double newRate);
+
+protected slots:
+    void slotPlaybackRateChanged(int index);
+
 protected:
-    void _layoutPlaybackControls();
-    
-    QPushButton *_rewindButton, *_forwardButton, *_pauseButton, *_backButton;
-    QSlider *_slider;
     QLineEdit *_currentTimeLineEdit;
+
+    QPushButton *_playButton;
+
+    QPushButton *_reverseButton;
+
+    QPushButton *_pauseButton;
+
+    QPushButton *_rewindButton;
+
+    QSlider *_slider;
+
     QComboBox *_playSpeedCombo;
-    QStatusBar *_statusBar;
+
     QProgressBar *_progressBar;
 
+    QLabel *_statusLabel;
 };
 
-#endif /* defined(__RunParticles__PlaybackWidget__) */
+#endif
