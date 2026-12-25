@@ -7,7 +7,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-15
 
     steps:
       - name: Checkout repo
@@ -24,6 +24,8 @@ jobs:
 
       - name: Build RunParticlesPlus
         run: |
+          GLM_INC="$(brew --prefix glm)/include"
+          sed -i '' "s|/Users/dal/Documents/cinder/Cinder/include|$GLM_INC|g" xcode/RunParticles.pro
           cd xcode
           qmake RunParticles.pro
           make -j$(sysctl -n hw.ncpu)
