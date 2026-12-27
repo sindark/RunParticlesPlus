@@ -15,6 +15,7 @@
 #include <QSharedPointer>
 
 #include "Layer.h"
+#include "Map.h"
 #include "TrackColourEngine.h"
 
 class AboutDialog;
