@@ -2429,7 +2429,7 @@ MainWindow::slotTrackFileLoaded(DeferredLoadRequest *request)
     QList<LayerPtr> layers = addLayersFromTracks(request->path, request->tracks);
     if (_pendingTrackLoadRequests.contains(request)) {
         _pendingTrackLoadRequests[request]->layers = layers;
-        _pendingTrackLoadRequests[request]->status.store(request->status);
+        _pendingTrackLoadRequests[request]->status.storeRelaxed(request->status.load());
     }
     _scheduleRecolour();
 }
